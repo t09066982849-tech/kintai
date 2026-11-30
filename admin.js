@@ -804,6 +804,8 @@ async function exportExcel() {
 
   records.forEach(r => {
     const empId = r.employees ? r.employees.id : 'unknown';
+    // 対象の従業員の一覧にいない人(管理者・役員・テスト用など)は、打刻の記録があっても出力しない
+    if (!(empId in grouped)) return;
     const empName = r.employees ? r.employees.name : '不明';
     const department = r.employees ? r.employees.department : null;
     const departmentLabel = r.employees ? r.employees.department_label : null;
