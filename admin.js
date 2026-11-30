@@ -1007,6 +1007,20 @@ function grantedDaysInRange(hireDate, rangeStart, rangeEnd) {
 }
 
 // 6月始まり12ヶ月分、法定/所定時間外集計・有給休暇取得日数の3シートを出力する。
+// Supabaseは1回の問い合わせで返す行数に上限(初期設定1000件)があり、超えた分は黙って切り捨てられる。
+// 1000件ずつ続きを取得して、すべての行を集める。buildQuery: 並び順が一意になるよう order を付けたクエリを毎回新しく作る関数。
+async function fetchAllRows(buildQuery) {
+  const pageSize = 1000;
+  const all = [];
+  for (let from = 0; ; from += pageSize) {
+    const { data, error } = await buildQuery().range(from, from + pageSize - 1);
+    if (error) return { data: null, error };
+    all.push(...data);
+    if (data.length < pageSize) break;
+  }
+  return { data: all, error: null };
+}
+
 // 「令和X年度 時間外・有給休暇」形式の既存Excel(旧システム)に合わせた形式。
 async function exportAnnualSummary() {
   const startYear = Number(document.getElementById('annual-start-year').value);
@@ -1036,11 +1050,14 @@ async function exportAnnualSummary() {
   if (empError) { alert('エラー: ' + empError.message); return; }
   const allEmployees = (rawEmployees || []).filter(e => !EXCLUDED_FROM_REPORT_IDS.includes(e.id));
 
-  const { data: records, error } = await supabaseClient
+  // 1年分は1000件を超えるため、1000件ずつ続きを取得してすべて集める
+  const { data: records, error } = await fetchAllRows(() => supabaseClient
     .from('time_records')
     .select('employee_id, date, clock_in, clock_out, sites(work_start, work_end, break_minutes)')
     .gte('date', rangeStart)
-    .lte('date', rangeEnd);
+    .lte('date', rangeEnd)
+    .order('employee_id', { ascending: true })
+    .order('date', { ascending: true }));
   if (error) { alert('エラー: ' + error.message); return; }
 
   const { data: leaveRequests } = await supabaseClient
