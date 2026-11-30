@@ -171,9 +171,17 @@ function jstMinutesOfDay(date) {
 // 半休:有給の日に出勤の打刻がある日は、出勤が12:00より前なら午後休('pm')、12:00以降なら午前休('am')。
 //       (有給を取った日に打刻するのは半休だけ、という前提。複数日の申請で0.5日が含まれる場合も、打刻のある日が半休になる)
 //       打刻が無く、期間が1日・日数が0.5の有給は、午前か午後か分からないので、label='半休'(half=null)。
+// 日ごとの区分(dayDetails: {'YYYY-MM-DD': 'full'|'am'|'pm'})がある申請は、推測せずにその区分を使う(区分に無い日は休暇ではない)。
+// 下の打刻時刻からの推測は、区分の無い過去の申請だけに使う。
 function leaveInfoForDate(dateStr, leaves, clockIn) {
-  const l = (leaves || []).find(x => x.start <= dateStr && x.end >= dateStr);
+  const l = (leaves || []).find(x => x.start <= dateStr && x.end >= dateStr && (!x.dayDetails || x.dayDetails[dateStr]));
   if (!l) return null;
+  if (l.type === 'paid_leave' && l.dayDetails) {
+    const t = l.dayDetails[dateStr];
+    if (t === 'am') return { label: '午前休', half: 'am' };
+    if (t === 'pm') return { label: '午後休', half: 'pm' };
+    return { label: '有給休暇', half: null };
+  }
   if (l.type === 'paid_leave') {
     if (clockIn) return jstMinutesOfDay(clockIn) >= 12 * 60 ? { label: '午前休', half: 'am' } : { label: '午後休', half: 'pm' };
     if (Number(l.days) === 0.5 && l.start === l.end) return { label: '半休', half: null };
@@ -194,6 +202,16 @@ function leaveLabelWithCredit(info) {
 function isWeekendDate(dateStr) {
   const wd = new Date(dateStr + 'T00:00:00Z').getUTCDay();
   return wd === 0 || wd === 6;
+}
+
+// 有給の日ごとの区分のうち、半休の日を「12/8 午前休、12/9 午後休」の形の文字にする(無ければ空文字)
+function halfDaysText(dayDetails) {
+  if (!dayDetails) return '';
+  const labels = { am: '午前休', pm: '午後休' };
+  return Object.keys(dayDetails).sort()
+    .filter(d => labels[dayDetails[d]])
+    .map(d => `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))} ${labels[dayDetails[d]]}`)
+    .join('、');
 }
 
 function leaveLabelHtml(label) {

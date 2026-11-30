@@ -49,11 +49,14 @@
       <label>終了日</label>
       <input type="date" id="new-end" onchange="updateDaysFromDates()">
     </div>
-    <div>
+    <div id="days-col">
       <label>日数</label>
       <input type="number" id="new-days" step="0.5" min="0.5" value="1" oninput="updateEstimate()">
     </div>
   </div>
+
+  <!-- 有給のときは、日ごとに全日・午前休・午後休を選ぶ(日数は自動で計算) -->
+  <div id="day-details-box" style="display:none"></div>
 
   <div id="trip-fields" style="display:none">
     <label>行き先</label>

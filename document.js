@@ -78,7 +78,7 @@ function renderPaidLeave(req, nameById, deptText, managerLabel) {
       <tr><th>所属</th><td>${deptText}</td></tr>
       <tr><th>申請日</th><td>${jstDateOnly(req.created_at)}</td></tr>
       <tr><th>氏名</th><td>${req.employees.name}</td></tr>
-      <tr><th>期間</th><td>${req.start_date} より ${req.end_date} まで(${req.days}日間)</td></tr>
+      <tr><th>期間</th><td>${req.start_date} より ${req.end_date} まで(${req.days}日間${halfDaysText(req.day_details) ? `・${halfDaysText(req.day_details)}` : ''})</td></tr>
       <tr><th>事由</th><td>${req.reason || ''}</td></tr>
       <tr><th>連絡先</th><td>${req.contact_phone || ''}</td></tr>
     </table>

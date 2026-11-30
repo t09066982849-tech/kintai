@@ -8,6 +8,16 @@ button { background: #2563eb; color: white; border: none; border-radius: 6px; cu
 button.small { width: auto; padding: 4px 10px; font-size: 13px; }
 #status { margin-top: 20px; padding: 12px; background: #f3f4f6; border-radius: 6px; white-space: pre-line; }
 @keyframes blink-alert { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+/* 有給の日ごとの区分(ラジオボタン)。日付の下に4つの選択肢を横一列に並べる */
+.day-row { border: 1px solid #e5e7eb; border-radius: 6px; padding: 6px 8px; margin: 6px 0; }
+.day-date { font-weight: bold; font-size: 14px; margin-bottom: 4px; }
+.day-date-holiday { color: #dc2626; }
+.day-date-sat { color: #2563eb; }
+.day-options { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+.day-option { display: block; position: relative; cursor: pointer; margin: 0; }
+.day-option input { position: absolute; left: 8px; top: 50%; transform: translateY(-50%); width: auto; margin: 0; padding: 0; }
+.day-option span { display: block; border: 1px solid #d1d5db; border-radius: 6px; padding: 8px 2px 8px 22px; text-align: center; font-size: 13px; white-space: nowrap; }
+.day-option input:checked + span { background: #dbeafe; border-color: #2563eb; color: #1e40af; font-weight: bold; }
 /* 残り有給・今月の残業。画面幅に合わせて文字を縮め、スマホでも1行に収める */
 .header-stats { display: flex; gap: 16px; font-size: clamp(13px, 4.2vw, 28px); font-weight: bold; margin: 8px 0; white-space: nowrap; }
 #missing-punch-alert:not(:empty) { animation: blink-alert 1.5s ease-in-out infinite; }

@@ -164,12 +164,15 @@ async function computeLeaveDays(employeeId, startDate, endDate, recordDates) {
 
   // 半休の判定に使う、申請の日数
   const leaveRequestIds = schRes.data.map(s => s.leave_request_id).filter(Boolean);
-  const leaveDaysById = {};
+  const leaveRequestById = {};
   if (leaveRequestIds.length > 0) {
-    const { data: lrs } = await supabaseClient.from('leave_requests').select('id, days').in('id', leaveRequestIds);
-    (lrs || []).forEach(l => { leaveDaysById[l.id] = l.days; });
+    const { data: lrs } = await supabaseClient.from('leave_requests').select('id, days, day_details').in('id', leaveRequestIds);
+    (lrs || []).forEach(l => { leaveRequestById[l.id] = l; });
   }
-  const leaves = schRes.data.map(s => ({ type: s.type, start: s.date, end: s.end_date || s.date, days: leaveDaysById[s.leave_request_id] }));
+  const leaves = schRes.data.map(s => {
+    const lr = leaveRequestById[s.leave_request_id] || {};
+    return { type: s.type, start: s.date, end: s.end_date || s.date, days: lr.days, dayDetails: lr.day_details };
+  });
   spRes.data.forEach(s => leaves.push({ type: 'special', start: s.date, end: s.date }));
 
   const leaveDays = [];
@@ -762,7 +765,7 @@ async function exportExcel() {
 
   const { data: leaveRequests } = await supabaseClient
     .from('leave_requests')
-    .select('id, employee_id, type, days, start_date, end_date')
+    .select('id, employee_id, type, days, day_details, start_date, end_date')
     .eq('status', 'approved')
     .lte('start_date', endDate)
     .gte('end_date', startDate);
@@ -777,7 +780,7 @@ async function exportExcel() {
   // 従業員ごとの、承認済みの有給・出張・特別休暇の一覧(半休・休暇日の表示に使う)
   const leavesByEmp = {};
   (leaveRequests || []).forEach(lr => {
-    (leavesByEmp[lr.employee_id] = leavesByEmp[lr.employee_id] || []).push({ type: lr.type, start: lr.start_date, end: lr.end_date, days: lr.days });
+    (leavesByEmp[lr.employee_id] = leavesByEmp[lr.employee_id] || []).push({ type: lr.type, start: lr.start_date, end: lr.end_date, days: lr.days, dayDetails: lr.day_details });
   });
   (specialLeaves || []).forEach(sl => {
     (leavesByEmp[sl.employee_id] = leavesByEmp[sl.employee_id] || []).push({ type: 'special', start: sl.date, end: sl.date });
@@ -1216,6 +1219,7 @@ function showLeaveDetail(id) {
     ['現在の段階', adminStageLabel[i.current_stage] || i.current_stage],
     ['事由', i.reason || '']
   ];
+  if (halfDaysText(i.day_details)) rows.splice(2, 0, ['内訳', halfDaysText(i.day_details)]);
 
   if (i.type === 'business_trip') {
     rows.push(['行き先', i.destination || '']);

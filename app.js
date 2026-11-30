@@ -267,12 +267,15 @@ async function loadHistory() {
 
   // 承認済みの有給・出張・特別休暇の一覧(半休の判定に、申請の日数を使う)
   const leaveRequestIds = (schedules || []).map(s => s.leave_request_id).filter(Boolean);
-  const leaveDaysById = {};
+  const leaveRequestById = {};
   if (leaveRequestIds.length > 0) {
-    const { data: lrs } = await supabaseClient.from('leave_requests').select('id, days').in('id', leaveRequestIds);
-    (lrs || []).forEach(l => { leaveDaysById[l.id] = l.days; });
+    const { data: lrs } = await supabaseClient.from('leave_requests').select('id, days, day_details').in('id', leaveRequestIds);
+    (lrs || []).forEach(l => { leaveRequestById[l.id] = l; });
   }
-  const leaves = (schedules || []).map(s => ({ type: s.type, start: s.date, end: s.end_date || s.date, days: leaveDaysById[s.leave_request_id] }));
+  const leaves = (schedules || []).map(s => {
+    const lr = leaveRequestById[s.leave_request_id] || {};
+    return { type: s.type, start: s.date, end: s.end_date || s.date, days: lr.days, dayDetails: lr.day_details };
+  });
   Object.entries(specialLeaveStatusByDate).forEach(([date, st]) => {
     if (st === 'approved') leaves.push({ type: 'special', start: date, end: date });
   });

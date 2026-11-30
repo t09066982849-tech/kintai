@@ -151,8 +151,96 @@ function updateDaysFromDates() {
     return;
   }
 
+  if (document.getElementById('new-type').value === 'paid_leave') {
+    dayDetailsPromise = renderDayDetails();
+    return;
+  }
   document.getElementById('new-days').value = diffDays;
   updateEstimate();
+}
+
+// 有給の日ごとの区分。本人が選んだ区分は、日付を変えて一覧を作り直しても残す
+let dayDetailSelections = {};
+let dayDetailsPromise = Promise.resolve();
+let dayDetailsRenderSeq = 0;
+
+// 開始日〜終了日を1日ずつ並べ、全日・午前休・午後休・対象外を選べるようにする。
+// 土日と部署の休日(経理部=祝日、それ以外=会社の休業期間)は、最初は「対象外」にする
+async function renderDayDetails() {
+  const seq = ++dayDetailsRenderSeq;
+  const box = document.getElementById('day-details-box');
+  const start = document.getElementById('new-start').value;
+  const end = document.getElementById('new-end').value;
+  if (document.getElementById('new-type').value !== 'paid_leave' || !start || !end || end < start) {
+    box.style.display = 'none';
+    box.innerHTML = '';
+    return;
+  }
+
+  const dates = [];
+  for (let d = new Date(start + 'T00:00:00Z'); d.toISOString().slice(0, 10) <= end; d.setUTCDate(d.getUTCDate() + 1)) {
+    dates.push(d.toISOString().slice(0, 10));
+    if (dates.length > 62) {
+      box.style.display = 'block';
+      box.innerHTML = '<p style="color:#dc2626">期間が長すぎます。2か月以内で申請してください。</p>';
+      return;
+    }
+  }
+
+  let isHoliday;
+  if (employee.department === 'accounting') {
+    const { data, error } = await supabaseClient.from('holidays').select('date').gte('date', start).lte('date', end);
+    if (error) console.error(error);
+    const set = new Set((data || []).map(h => h.date));
+    isHoliday = d => set.has(d);
+  } else {
+    const { data, error } = await supabaseClient.from('company_holidays').select('start_date, end_date').lte('start_date', end).gte('end_date', start);
+    if (error) console.error(error);
+    isHoliday = d => (data || []).some(h => h.start_date <= d && h.end_date >= d);
+  }
+  if (seq !== dayDetailsRenderSeq) return; // 取得中に日付が変わった場合は、新しいほうに任せる
+
+  const options = [['full', '全日'], ['am', '午前休'], ['pm', '午後休'], ['none', '対象外']];
+  const rows = dates.map(d => {
+    const holiday = isHoliday(d);
+    const selected = dayDetailSelections[d] || (isWeekendDate(d) || holiday ? 'none' : 'full');
+    const wd = new Date(d + 'T00:00:00Z').getUTCDay();
+    // 日曜と休日は赤、土曜は青
+    const dateClass = (wd === 0 || holiday) ? 'day-date-holiday' : wd === 6 ? 'day-date-sat' : '';
+    const radiosHtml = options.map(([v, label]) =>
+      `<label class="day-option"><input type="radio" class="day-type" name="day-type-${d}" data-date="${d}" value="${v}" ${v === selected ? 'checked' : ''} onchange="onDayTypeChange(this)"><span>${label}</span></label>`
+    ).join('');
+    return `<div class="day-row"><div class="day-date ${dateClass}">${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}(${['日', '月', '火', '水', '木', '金', '土'][wd]})</div><div class="day-options">${radiosHtml}</div></div>`;
+  }).join('');
+
+  box.innerHTML = `${rows}<p id="day-details-total" style="font-weight:bold"></p>`;
+  box.style.display = 'block';
+  updateDayTotal();
+}
+
+function onDayTypeChange(radio) {
+  dayDetailSelections[radio.dataset.date] = radio.value;
+  updateDayTotal();
+}
+
+// 画面の選択から { 'YYYY-MM-DD': 'full'|'am'|'pm' } を作る(対象外の日は含めない)
+function collectDayDetails() {
+  const details = {};
+  document.querySelectorAll('#day-details-box input.day-type:checked').forEach(s => {
+    if (s.value !== 'none') details[s.dataset.date] = s.value;
+  });
+  return details;
+}
+
+function sumDayDetails(details) {
+  return Object.values(details).reduce((sum, t) => sum + (t === 'full' ? 1 : 0.5), 0);
+}
+
+function updateDayTotal() {
+  const total = sumDayDetails(collectDayDetails());
+  const el = document.getElementById('day-details-total');
+  if (el) el.textContent = `合計:${total}日`;
+  document.getElementById('new-days').value = total;
 }
 
 function toggleTypeFields() {
@@ -161,20 +249,29 @@ function toggleTypeFields() {
   document.getElementById('trip-fields').style.display = isTrip ? 'block' : 'none';
   document.getElementById('reason-label').textContent = isTrip ? '用件' : '事由(任意)';
   document.getElementById('new-reason').placeholder = isTrip ? '例:○○現場視察の為' : '例:私用の為';
-  if (isTrip) updateEstimate();
+  // 出張は日数の欄、有給は日ごとの区分の一覧を使う
+  document.getElementById('days-col').style.display = isTrip ? '' : 'none';
+  dayDetailsPromise = renderDayDetails();
+  if (isTrip) {
+    if (document.getElementById('new-start').value && document.getElementById('new-end').value) updateDaysFromDates();
+    else updateEstimate();
+  }
 }
 
 async function submitRequest() {
   const type = document.getElementById('new-type').value;
   const start = document.getElementById('new-start').value;
   const end = document.getElementById('new-end').value;
-  const days = document.getElementById('new-days').value;
+  await dayDetailsPromise; // 日ごとの一覧の作成が終わってから読み取る
+  const dayDetails = type === 'paid_leave' ? collectDayDetails() : null;
+  const days = type === 'paid_leave' ? String(sumDayDetails(dayDetails)) : document.getElementById('new-days').value;
   const reason = document.getElementById('new-reason').value.trim();
   const contact = document.getElementById('new-contact').value.trim();
 
   // 有給の事由は任意(空なら空文字で保存)。出張の用件は必須
   if (!start || !end || !days || (type === 'business_trip' && !reason)) { alert('必須項目を入力してください'); return; }
   if (end < start) { alert('終了日は開始日以降の日付にしてください'); return; }
+  if (type === 'paid_leave' && Number(days) <= 0) { alert('取得する日がありません。日ごとの区分を確認してください(すべて対象外になっています)。'); return; }
 
   const attachmentFiles =['new-attachment-1', 'new-attachment-2', 'new-attachment-3']
     .map(id => document.getElementById(id).files[0])
@@ -190,6 +287,7 @@ async function submitRequest() {
     contact_phone: contact || null,
     addressee: document.getElementById('new-addressee').value
   };
+  if (type === 'paid_leave') payload.day_details = dayDetails;
 
   if (type === 'business_trip') {
     const destination = document.getElementById('new-destination').value.trim();
@@ -254,6 +352,8 @@ async function submitRequest() {
   document.getElementById('new-start').value = '';
   document.getElementById('new-end').value = '';
   document.getElementById('new-days').value = '1';
+  dayDetailSelections = {};
+  dayDetailsPromise = renderDayDetails();
   document.getElementById('new-reason').value = '';
   document.getElementById('new-contact').value = '';
   document.getElementById('new-destination').value = '';
@@ -310,6 +410,8 @@ async function loadApprovalList() {
 
   tbody.innerHTML = myApprovals.map(i => {
     let detail = i.reason || '';
+    const halfText = halfDaysText(i.day_details);
+    if (halfText) detail = `内訳:${halfText}` + (detail ? ` / ${detail}` : '');
     if (i.type === 'business_trip') {
       const zoneLabel = i.zone === 'outside' ? '道外' : '道内';
       const parts = [];
@@ -410,16 +512,38 @@ async function reflectToSchedule(request) {
     title = `出張(${request.destination})`;
   }
 
-  const { error } = await supabaseClient.from('schedules').insert({
+  // 日ごとの区分がある有給は、区分が同じで日付が続く分ごとに予定を分ける(対象外の日は予定を作らない)
+  const segments = request.type === 'paid_leave' && request.day_details
+    ? paidLeaveScheduleSegments(request.day_details)
+    : [{ start: request.start_date, end: request.end_date, title }];
+
+  const { error } = await supabaseClient.from('schedules').insert(segments.map(s => ({
     employee_id: request.employee_id,
-    date: request.start_date,
-    end_date: request.end_date !== request.start_date ? request.end_date : null,
+    date: s.start,
+    end_date: s.end !== s.start ? s.end : null,
     type: scheduleType,
-    title: title,
+    title: s.title,
     leave_request_id: request.id
-  });
+  })));
 
   if (error) { alert('エラー(スケジュール登録): ' + error.message); }
+}
+
+function paidLeaveScheduleSegments(dayDetails) {
+  const titles = { full: '有給休暇', am: '午前休', pm: '午後休' };
+  const nextDay = d => {
+    const x = new Date(d + 'T00:00:00Z');
+    x.setUTCDate(x.getUTCDate() + 1);
+    return x.toISOString().slice(0, 10);
+  };
+  const segments = [];
+  Object.keys(dayDetails).sort().forEach(date => {
+    const type = dayDetails[date];
+    const last = segments[segments.length - 1];
+    if (last && last.type === type && nextDay(last.end) === date) last.end = date;
+    else segments.push({ type, start: date, end: date, title: titles[type] });
+  });
+  return segments;
 }
 
 async function approveRequest(id) {
@@ -502,7 +626,7 @@ async function loadMyRequests() {
     return `<tr>
       <td>${typeLabel[i.type] || i.type}</td>
       <td>${i.start_date} 〜 ${i.end_date}</td>
-      <td>${i.days}</td>
+      <td>${i.days}${halfDaysText(i.day_details) ? `<div style="font-size:12px; color:#6b7280">${halfDaysText(i.day_details)}</div>` : ''}</td>
       <td>${statusText}</td>
       <td>${attachmentCell}</td>
       <td>${cancelCell}</td>
