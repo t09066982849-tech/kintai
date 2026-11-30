@@ -537,6 +537,17 @@ async function approveDeletion(requestId, timeRecordId) {
 }
 
 async function approve(requestId, timeRecordId, requestedIn, requestedOut, requestedSiteId) {
+  // 反映後の出勤・退勤(申請に無い方は今の記録のまま)で、退勤が出勤以前になる場合は承認できない
+  {
+    const { data: current } = await supabaseClient.from('time_records').select('clock_in, clock_out').eq('id', timeRecordId).single();
+    const finalIn = requestedIn || (current && current.clock_in);
+    const finalOut = requestedOut || (current && current.clock_out);
+    if (finalIn && finalOut && new Date(finalOut) <= new Date(finalIn)) {
+      alert('退勤が出勤以前の時刻になるため、承認できません。申請内容を確認してください。');
+      return;
+    }
+  }
+
   const updates = {};
   if (requestedIn) updates.clock_in = requestedIn;
   if (requestedOut) updates.clock_out = requestedOut;
@@ -1315,6 +1326,12 @@ async function approveMissingRequest(id) {
 
   const clockInIso = `${req.date}T${req.requested_clock_in}+09:00`;
   const clockOutIso = req.requested_clock_out ? `${req.date}T${req.requested_clock_out}+09:00` : null;
+
+  // 退勤が出勤以前の時刻になる申請は承認できない
+  if (clockOutIso && new Date(clockOutIso) <= new Date(clockInIso)) {
+    alert('退勤が出勤以前の時刻になるため、承認できません。申請内容を確認してください。');
+    return;
+  }
 
   // まだ来ていない時刻(未来)は承認できない
   const nowMs = Date.now();
