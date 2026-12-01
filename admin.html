@@ -74,9 +74,9 @@
 
   <details>
     <summary>年間集計Excel出力(6月始まり年度)</summary>
-    <label>開始年(西暦)</label>
-    <input type="number" id="annual-start-year">
-    <button onclick="exportAnnualSummary()">12ヶ月分の集計をExcelでダウンロード</button>
+    <label>何月分まで出力するか(その月を含む年度の6月から出力。これより後の月は空欄)</label>
+    <input type="month" id="annual-until-month">
+    <button onclick="exportAnnualSummary()">年間集計をExcelでダウンロード</button>
   </details>
 
   <details>

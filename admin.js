@@ -36,9 +36,10 @@ async function init() {
 
   const now = new Date();
   document.getElementById('export-month').value = now.toISOString().slice(0, 7);
-  // 年度は6月始まりなので、6月以降なら今年が開始年、5月以前なら去年が開始年
-  const currentMonth = now.getMonth() + 1;
-  document.getElementById('annual-start-year').value = currentMonth >= 6 ? now.getFullYear() : now.getFullYear() - 1;
+  // 年間集計は、月初に前月分までを出すことが多いので、「何月分まで」の初期値は前月にする
+  const [thisYear, thisMonth] = getJSTDateStr().split('-').map(Number);
+  const prevMonthDate = new Date(Date.UTC(thisYear, thisMonth - 2, 1));
+  document.getElementById('annual-until-month').value = prevMonthDate.toISOString().slice(0, 7);
 
   loadRequests();
   loadPunchErrors();
@@ -1011,7 +1012,8 @@ const ANNUAL_KINTAI_FROM = '2026-11';
 
 // 年間集計の行(並び順)と、各月の値を組み立てる。
 // tableRows: annual_report_rows(startYear以前の年度分)。その年度の行が無ければ、直近の年度の行を、数字を空にして引き継ぐ(carry_over=falseの人は外す)
-function composeAnnualData({ startYear, months, tableRows, employees, records, leaveRequests, todayYm, rangeEnd, rangeStart }) {
+// untilYm: この月('YYYY-MM')より後の欄は空欄にする
+function composeAnnualData({ startYear, months, tableRows, employees, records, leaveRequests, untilYm, rangeEnd, rangeStart }) {
   const baseYear = Math.max(...tableRows.map(r => r.fiscal_year));
   const isSameYear = baseYear === startYear;
   const templateRows = tableRows
@@ -1044,7 +1046,7 @@ function composeAnnualData({ startYear, months, tableRows, employees, records, l
   const listed = new Set(templateRows.map(r => r.employee_id).filter(id => id != null));
   const newRows = employees
     .filter(e => !listed.has(e.id) && !e.is_admin && !EXCLUDED_FROM_REPORT_IDS.includes(e.id) && (e.is_active || hasRecord.has(e.id)))
-    .filter(e => !e.hire_date || e.hire_date <= rangeEnd)
+    .filter(e => !e.hire_date || (e.hire_date <= rangeEnd && e.hire_date.slice(0, 7) <= untilYm))
     .map(e => ({ name: e.name, employee_id: e.id, overtime_hours: {}, leave_days: {}, granted_days: null }));
   const buildList = orderKey => {
     const list = templateRows.filter(r => r[orderKey] != null).sort((a, b) => a[orderKey] - b[orderKey]);
@@ -1056,11 +1058,12 @@ function composeAnnualData({ startYear, months, tableRows, employees, records, l
 
   const round2 = n => Math.round(n * 100) / 100;
   const monthValues = (row, history, kintai) => months.map(m => {
+    if (m.ym > untilYm) return null;
     if (m.ym < ANNUAL_KINTAI_FROM) {
       const v = (history || {})[String(m.month)];
       return v === undefined ? null : Number(v);
     }
-    if (row.employee_id == null || m.ym > todayYm) return null;
+    if (row.employee_id == null) return null;
     const emp = empById[row.employee_id];
     if (emp && emp.hire_date && m.ym < emp.hire_date.slice(0, 7)) return null;
     return round2((kintai[row.employee_id] || {})[m.ym] || 0);
@@ -1198,9 +1201,12 @@ function buildAnnualWorkbook(ExcelJS, { fiscalLabel, months, overtimeRows, leave
 
 // 「令和X年度 時間外・有給休暇」形式の既存Excel(旧システム)に合わせた形式。
 async function exportAnnualSummary() {
-  const startYear = Number(document.getElementById('annual-start-year').value);
-  if (!startYear) { alert('年度の開始年を入力してください'); return; }
+  const untilYm = document.getElementById('annual-until-month').value;
+  if (!untilYm) { alert('何月分まで出力するかを選んでください'); return; }
   const startMonthNum = 6; // 年度は6月始まり固定
+  // 指定した月を含む年度(6月以降ならその年、5月以前なら前の年が開始年)
+  const [untilYear, untilMonthNum] = untilYm.split('-').map(Number);
+  const startYear = untilMonthNum >= startMonthNum ? untilYear : untilYear - 1;
 
   const months = [];
   for (let i = 0; i < 12; i++) {
@@ -1251,7 +1257,7 @@ async function exportAnnualSummary() {
 
   const { overtimeRows, leaveRows } = composeAnnualData({
     startYear, months, tableRows, employees, records, leaveRequests,
-    todayYm: getJSTDateStr().slice(0, 7), rangeStart, rangeEnd
+    untilYm, rangeStart, rangeEnd
   });
 
   const wb = buildAnnualWorkbook(ExcelJS, { fiscalLabel, months, overtimeRows, leaveRows });
