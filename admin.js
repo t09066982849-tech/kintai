@@ -968,37 +968,6 @@ async function exportExcel() {
   XLSX.writeFile(wb, `勤怠データ_${monthVal}.xlsx`);
 }
 
-// kintai運用開始前(2026年6月・7月)の残業時間は日次データが無く再現できないため、
-// 旧システム(タッチオンタイム)の月合計値を参考値として保持しておく。
-// 出典:R8年度時間外・有給休暇.xlsx(法定時間外集計シート)。佐々木さんは元データに無かったため含まない。
-const HISTORICAL_OVERTIME_2026 = {
-  1: { 6: 1.59, 7: 5.4 },     // 嶋木 正
-  11: { 6: 16.17, 7: 24.39 }, // 大坂 朝夫
-  12: { 6: 20.55, 7: 24.72 }, // 小山内 寛悦
-  13: { 6: 0, 7: 0 },         // 山本 英嗣
-  14: { 6: 3.1, 7: 1.57 },    // 森井 良浩
-  15: { 6: 22.5, 7: 22.24 },  // 三島 健
-  16: { 6: 0.64, 7: 15.53 },  // 三橋 徹
-  17: { 6: 22.27, 7: 13.15 }, // 鈴木 智則
-  18: { 6: 22.57, 7: 33.22 }, // 佐野 雅俊
-  19: { 6: 11.49, 7: 48.48 }, // 高木 裕幸
-  20: { 6: 0.64, 7: 2.22 },   // 田中 規善
-  21: { 6: 14.12, 7: 23.15 }, // 久保 浩康
-  22: { 6: 6.6, 7: 6.05 },    // 松浦 春那
-  23: { 6: 9.2, 7: 0.42 },    // 薄田 紀道
-  24: { 6: 0.89, 7: 0.34 },   // 岩渕 悠汰
-  25: { 6: 23.32, 7: 20.35 }, // 宇野 綾悟
-  26: { 6: 0.99, 7: 21.22 },  // 小中 祐
-  27: { 6: 3.15, 7: 0 },      // 須田 隼士
-  28: { 6: 17.82, 7: 4.74 },  // 高橋 日和
-  29: { 6: 3.94, 7: 5.54 },   // 佐藤 秀樹
-  30: { 6: 8.7, 7: 10.42 },   // 山崎 太一
-  31: { 6: 7.2, 7: 8.2 },     // 平野 聖美
-  32: { 6: 0, 7: 0 },         // 古澤 直理
-  34: { 6: 10.4, 7: 5.32 },   // 勝野 美則
-  35: { 6: 16.74, 7: 30.59 }, // 川股 大将
-};
-
 // 労基法の一般基準の有給付与表(grant-paid-leave Edge Functionと同じ表)
 const ANNUAL_GRANT_TABLE = [10, 11, 12, 14, 16, 18]; // n=0(6ヶ月)〜5(5.5年)、n>=6は毎年20日
 
@@ -1037,6 +1006,196 @@ async function fetchAllRows(buildQuery) {
   return { data: all, error: null };
 }
 
+// この月より前は kintai の記録が無い(または使わない)ので、annual_report_rows に入れた旧システムの月合計を使う
+const ANNUAL_KINTAI_FROM = '2026-11';
+
+// 年間集計の行(並び順)と、各月の値を組み立てる。
+// tableRows: annual_report_rows(startYear以前の年度分)。その年度の行が無ければ、直近の年度の行を、数字を空にして引き継ぐ(carry_over=falseの人は外す)
+function composeAnnualData({ startYear, months, tableRows, employees, records, leaveRequests, todayYm, rangeEnd, rangeStart }) {
+  const baseYear = Math.max(...tableRows.map(r => r.fiscal_year));
+  const isSameYear = baseYear === startYear;
+  const templateRows = tableRows
+    .filter(r => r.fiscal_year === baseYear && (isSameYear || r.carry_over))
+    .map(r => isSameYear ? r : { ...r, overtime_hours: {}, leave_days: {}, granted_days: null });
+
+  const empById = {};
+  employees.forEach(e => { empById[e.id] = e; });
+  const add = (map, id, ym, v) => { map[id] = map[id] || {}; map[id][ym] = (map[id][ym] || 0) + v; };
+
+  const overtimeByEmp = {};
+  const hasRecord = new Set();
+  records.forEach(r => {
+    hasRecord.add(r.employee_id);
+    const s = r.sites || {};
+    const metrics = computeDayMetrics(r.date, r.clock_in, r.clock_out, s.work_start, s.work_end, s.break_minutes);
+    if (metrics.workMinutes != null) add(overtimeByEmp, r.employee_id, r.date.slice(0, 7), metrics.overtimeMinutes / 60);
+  });
+
+  const leaveByEmp = {};
+  leaveRequests.forEach(lr => {
+    if (lr.day_details) {
+      Object.entries(lr.day_details).forEach(([date, type]) => add(leaveByEmp, lr.employee_id, date.slice(0, 7), type === 'full' ? 1 : 0.5));
+    } else {
+      add(leaveByEmp, lr.employee_id, lr.start_date.slice(0, 7), Number(lr.days || 0));
+    }
+  });
+
+  // 表に無い従業員(新入社員など)は、丸谷の欄の上に足す
+  const listed = new Set(templateRows.map(r => r.employee_id).filter(id => id != null));
+  const newRows = employees
+    .filter(e => !listed.has(e.id) && !e.is_admin && !EXCLUDED_FROM_REPORT_IDS.includes(e.id) && (e.is_active || hasRecord.has(e.id)))
+    .filter(e => !e.hire_date || e.hire_date <= rangeEnd)
+    .map(e => ({ name: e.name, employee_id: e.id, overtime_hours: {}, leave_days: {}, granted_days: null }));
+  const buildList = orderKey => {
+    const list = templateRows.filter(r => r[orderKey] != null).sort((a, b) => a[orderKey] - b[orderKey]);
+    const at = list.findIndex(r => r.employee_id == null && r.name.startsWith('丸谷'));
+    list.splice(at === -1 ? list.length : at, 0, ...newRows);
+    // 引き継いだ年度では、新入社員を足す前の並び順をそのまま使う
+    return list;
+  };
+
+  const round2 = n => Math.round(n * 100) / 100;
+  const monthValues = (row, history, kintai) => months.map(m => {
+    if (m.ym < ANNUAL_KINTAI_FROM) {
+      const v = (history || {})[String(m.month)];
+      return v === undefined ? null : Number(v);
+    }
+    if (row.employee_id == null || m.ym > todayYm) return null;
+    const emp = empById[row.employee_id];
+    if (emp && emp.hire_date && m.ym < emp.hire_date.slice(0, 7)) return null;
+    return round2((kintai[row.employee_id] || {})[m.ym] || 0);
+  });
+
+  // 斜線を入れるマス(旧システムの表と同じ):その年度の表で数字が無い過去の月と、退職した人(翌年度に引き継がない人)の以降の月
+  const slashMarks = (row, history) => months.map(m => {
+    if (!isSameYear || !('carry_over' in row)) return false;
+    if (m.ym < ANNUAL_KINTAI_FROM) return (history || {})[String(m.month)] === undefined;
+    return row.carry_over === false;
+  });
+
+  return {
+    overtimeRows: buildList('overtime_order').map(row => ({ name: row.name, values: monthValues(row, row.overtime_hours, overtimeByEmp), slashes: slashMarks(row, row.overtime_hours) })),
+    leaveRows: buildList('leave_order').map(row => {
+      const emp = empById[row.employee_id];
+      let granted = row.granted_days != null ? Number(row.granted_days) : null;
+      if (granted == null && emp && emp.hire_date) granted = grantedDaysInRange(emp.hire_date, rangeStart, rangeEnd);
+      return { name: row.name, values: monthValues(row, row.leave_days, leaveByEmp), granted, slashes: slashMarks(row, row.leave_days) };
+    })
+  };
+}
+
+// 旧システムの「R8年度時間外・有給休暇.xlsx」と同じ見た目・計算式のブックを作る(ExcelJS)
+function buildAnnualWorkbook(ExcelJS, { fiscalLabel, months, overtimeRows, leaveRows }) {
+  const wb = new ExcelJS.Workbook();
+  wb.calcProperties.fullCalcOnLoad = true;
+
+  const thin = { style: 'thin', color: { argb: 'FF000000' } };
+  const border = { top: thin, left: thin, bottom: thin, right: thin };
+  const solid = argb => ({ type: 'pattern', pattern: 'solid', fgColor: { argb } });
+  const WHITE = 'FFFFFFFF';
+  const GRAY = 'FFF9F9F9';
+  const BLUE80 = 'FFD9E1F2';   // 合計・平均の行(時間外のシート)
+  const AQUA80 = 'FFDEEBF7';   // 平均の欄(有給のシート)
+  const colName = c => String.fromCharCode(64 + c);
+
+  function put(ws, r, c, value, opt = {}) {
+    const cell = ws.getCell(r, c);
+    if (value !== null && value !== undefined) cell.value = value;
+    cell.font = { name: 'Meiryo UI', size: 9, bold: !!opt.bold, color: { argb: 'FF0B131A' } };
+    // slash: 右上がりの斜線(データの無い月)
+    cell.border = opt.slash ? { ...border, diagonal: { up: true, style: 'thin', color: { argb: 'FF000000' } } } : border;
+    cell.alignment = opt.align ? { vertical: 'middle', horizontal: opt.align } : { vertical: 'middle' };
+    if (opt.fill) cell.fill = solid(opt.fill);
+    if (opt.numFmt) cell.numFmt = opt.numFmt;
+  }
+  const nums = list => list.filter(v => typeof v === 'number');
+  const sum = list => list.reduce((a, b) => a + b, 0);
+  const avg = list => list.length ? sum(list) / list.length : '';
+  const f = (formula, result) => ({ formula, result });
+
+  function newSheet(name, widths) {
+    const ws = wb.addWorksheet(name, {
+      pageSetup: { paperSize: 9, orientation: 'landscape', margins: { left: 0.75, right: 0.75, top: 1, bottom: 1, header: 0.3, footer: 0.3 } }
+    });
+    widths.forEach((w, i) => { ws.getColumn(i + 1).width = w; });
+    return ws;
+  }
+  function header(ws, titles) {
+    titles.forEach((t, i) => {
+      const c = i + 1;
+      put(ws, 1, c, t, { fill: WHITE, align: c === 1 ? 'left' : c >= 3 ? 'center' : undefined, numFmt: c === 1 ? '@' : undefined });
+    });
+    ws.getRow(1).height = 13.5;
+  }
+
+  function overtimeSheet(name) {
+    const ws = newSheet(name, [4.4, 9.5, ...Array(14).fill(7.4)]);
+    header(ws, ['No', fiscalLabel, ...months.map(m => m.label), '合計', '平均']);
+    overtimeRows.forEach((row, i) => {
+      const r = i + 2;
+      put(ws, r, 1, i + 1, { fill: GRAY });
+      put(ws, r, 2, row.name, { fill: GRAY });
+      row.values.forEach((v, k) => put(ws, r, k + 3, v, { fill: GRAY, numFmt: '0.00', slash: row.slashes && row.slashes[k] }));
+      put(ws, r, 15, f(`SUM(C${r}:N${r})`, sum(nums(row.values))), { fill: WHITE, numFmt: '0.00' });
+      put(ws, r, 16, f(`IFERROR(AVERAGE(C${r}:N${r}),"")`, avg(nums(row.values))), { numFmt: '0.00' });
+      ws.getRow(r).height = 13.5;
+    });
+    const last = overtimeRows.length + 1;
+    const totalRow = last + 1;
+    const avgRow = last + 2;
+    const monthTotals = months.map((m, k) => sum(nums(overtimeRows.map(x => x.values[k]))));
+    const monthAvgs = months.map((m, k) => avg(nums(overtimeRows.map(x => x.values[k]))));
+    for (let c = 1; c <= 16; c++) {
+      let t = null;
+      let a = null;
+      if (c === 2) { t = '合計'; a = '平均'; }
+      if (c >= 3 && c <= 14) {
+        t = f(`SUM(${colName(c)}2:${colName(c)}${last})`, monthTotals[c - 3]);
+        a = f(`IFERROR(AVERAGE(${colName(c)}2:${colName(c)}${last}),"")`, monthAvgs[c - 3]);
+      }
+      if (c === 15) {
+        t = f(`SUM(O2:O${last})`, sum(monthTotals));
+        a = f(`IFERROR(AVERAGE(C${avgRow}:N${avgRow}),"")`, avg(nums(monthAvgs)));
+      }
+      put(ws, totalRow, c, t, { fill: BLUE80, numFmt: c >= 3 ? '0.00' : undefined });
+      put(ws, avgRow, c, a, { fill: BLUE80, numFmt: c >= 3 ? '0.00' : undefined });
+    }
+    ws.getRow(totalRow).height = 13.5;
+    ws.getRow(avgRow).height = 13.5;
+  }
+
+  overtimeSheet('法定時間外集計');
+  overtimeSheet('所定時間外集計');
+
+  const ws = newSheet('有給休暇取得日数', [4.4, 9.5, ...Array(13).fill(7.4), 7.5, 9.0]);
+  header(ws, ['No', fiscalLabel, ...months.map(m => m.label), '合計', '付与日数', '取得率']);
+  const totals = [];
+  const rates = [];
+  leaveRows.forEach((row, i) => {
+    const r = i + 2;
+    const total = sum(nums(row.values));
+    const rate = row.granted ? total / row.granted : 0;
+    totals.push(total);
+    rates.push(rate);
+    put(ws, r, 1, i + 1, { fill: GRAY });
+    put(ws, r, 2, row.name, { fill: GRAY });
+    row.values.forEach((v, k) => put(ws, r, k + 3, v, { fill: GRAY, slash: row.slashes && row.slashes[k] }));
+    put(ws, r, 15, f(`SUM(C${r}:N${r})`, total), { fill: WHITE, numFmt: '0.0' });
+    put(ws, r, 16, row.granted, {});
+    put(ws, r, 17, f(`IFERROR(O${r}/P${r},0)`, rate), { fill: WHITE, numFmt: '0%' });
+    ws.getRow(r).height = 13.5;
+  });
+  const last = leaveRows.length + 1;
+  const footer = last + 1;
+  put(ws, footer, 14, '平均', { fill: WHITE, bold: true, align: 'center' });
+  put(ws, footer, 15, f(`IFERROR(AVERAGE(O2:O${last}),"")`, avg(totals)), { fill: AQUA80, bold: true, numFmt: '0.00' });
+  put(ws, footer, 16, f(`IFERROR(AVERAGE(P2:P${last}),"")`, avg(nums(leaveRows.map(x => x.granted)))), { fill: AQUA80, bold: true, numFmt: '0.00' });
+  put(ws, footer, 17, f(`IFERROR(AVERAGE(Q2:Q${last}),"")`, avg(rates)), { fill: AQUA80, bold: true, numFmt: '0.00%' });
+  ws.getRow(footer).height = 13.5;
+
+  return wb;
+}
+
 // 「令和X年度 時間外・有給休暇」形式の既存Excel(旧システム)に合わせた形式。
 async function exportAnnualSummary() {
   const startYear = Number(document.getElementById('annual-start-year').value);
@@ -1047,24 +1206,29 @@ async function exportAnnualSummary() {
   for (let i = 0; i < 12; i++) {
     const y = startYear + Math.floor((startMonthNum - 1 + i) / 12);
     const m = ((startMonthNum - 1 + i) % 12) + 1;
-    months.push({ year: y, month: m, label: `${m}月` });
+    months.push({ year: y, month: m, label: `${m}月`, ym: `${y}-${String(m).padStart(2, '0')}` });
   }
 
-  const rangeStart = `${months[0].year}-${String(months[0].month).padStart(2, '0')}-01`;
+  const rangeStart = `${months[0].ym}-01`;
   const last = months[11];
   const lastDay = new Date(last.year, last.month, 0).getDate();
-  const rangeEnd = `${last.year}-${String(last.month).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+  const rangeEnd = `${last.ym}-${String(lastDay).padStart(2, '0')}`;
 
   const reiwaYear = startYear - 2018;
-  const fiscalLabel = `令和${reiwaYear}年度`;
+  const fiscalLabel = `令和${String(reiwaYear).replace(/\d/g, d => String.fromCharCode(d.charCodeAt(0) + 0xFEE0))}年度`;
 
-  const { data: rawEmployees, error: empError } = await supabaseClient
+  const { data: tableRows, error: tableError } = await supabaseClient
+    .from('annual_report_rows')
+    .select('*')
+    .lte('fiscal_year', startYear);
+  if (tableError) { alert('エラー(年間集計の表): ' + tableError.message); return; }
+  if (!tableRows || tableRows.length === 0) { alert('この年度の年間集計の元データ(annual_report_rows)がありません。'); return; }
+
+  const { data: employees, error: empError } = await supabaseClient
     .from('employees')
-    .select('id, name, hire_date')
-    .eq('is_admin', false)
+    .select('id, name, hire_date, is_admin, is_active')
     .order('id');
   if (empError) { alert('エラー: ' + empError.message); return; }
-  const allEmployees = (rawEmployees || []).filter(e => !EXCLUDED_FROM_REPORT_IDS.includes(e.id));
 
   // 1年分は1000件を超えるため、1000件ずつ続きを取得してすべて集める
   const { data: records, error } = await fetchAllRows(() => supabaseClient
@@ -1076,93 +1240,28 @@ async function exportAnnualSummary() {
     .order('date', { ascending: true }));
   if (error) { alert('エラー: ' + error.message); return; }
 
-  const { data: leaveRequests } = await supabaseClient
+  const { data: leaveRequests, error: leaveError } = await supabaseClient
     .from('leave_requests')
-    .select('employee_id, days, start_date')
+    .select('employee_id, days, day_details, start_date')
     .eq('status', 'approved')
     .eq('type', 'paid_leave')
     .gte('start_date', rangeStart)
     .lte('start_date', rangeEnd);
+  if (leaveError) { alert('エラー: ' + leaveError.message); return; }
 
-  const monthIndex = {};
-  months.forEach((m, i) => { monthIndex[`${m.year}-${String(m.month).padStart(2, '0')}`] = i; });
-
-  const overtimeByEmployee = {};
-  const leaveByEmployee = {};
-  (allEmployees || []).forEach(emp => {
-    overtimeByEmployee[emp.id] = new Array(12).fill(0);
-    leaveByEmployee[emp.id] = new Array(12).fill(0);
+  const { overtimeRows, leaveRows } = composeAnnualData({
+    startYear, months, tableRows, employees, records, leaveRequests,
+    todayYm: getJSTDateStr().slice(0, 7), rangeStart, rangeEnd
   });
 
-  (records || []).forEach(r => {
-    if (!(r.employee_id in overtimeByEmployee)) return;
-    const idx = monthIndex[r.date.slice(0, 7)];
-    if (idx === undefined) return;
-
-    const workStart = r.sites ? r.sites.work_start : null;
-    const workEnd = r.sites ? r.sites.work_end : null;
-    const workBreak = r.sites ? r.sites.break_minutes : null;
-    const metrics = computeDayMetrics(r.date, r.clock_in, r.clock_out, workStart, workEnd, workBreak);
-    if (metrics.workMinutes != null) {
-      overtimeByEmployee[r.employee_id][idx] += metrics.overtimeMinutes / 60;
-    }
-  });
-
-  (leaveRequests || []).forEach(lr => {
-    if (!(lr.employee_id in leaveByEmployee)) return;
-    const idx = monthIndex[lr.start_date.slice(0, 7)];
-    if (idx === undefined) return;
-    leaveByEmployee[lr.employee_id][idx] += Number(lr.days || 0);
-  });
-
-  // kintai運用開始前(2026年6月・7月)は日次データが無いため、旧システムの月合計値で上書きする
-  months.forEach((m, idx) => {
-    if (m.year !== 2026 || (m.month !== 6 && m.month !== 7)) return;
-    Object.keys(overtimeByEmployee).forEach(empId => {
-      const hist = HISTORICAL_OVERTIME_2026[empId];
-      if (hist && hist[m.month] !== undefined) {
-        overtimeByEmployee[empId][idx] = hist[m.month];
-      }
-    });
-  });
-
-  const monthHeaders = months.map(m => m.label);
-  const round2 = n => Math.round(n * 100) / 100;
-
-  function buildOvertimeRows() {
-    return (allEmployees || []).map((emp, i) => {
-      const arr = overtimeByEmployee[emp.id];
-      const total = arr.reduce((a, b) => a + b, 0);
-      const row = { 'No': i + 1, [fiscalLabel]: emp.name };
-      monthHeaders.forEach((h, idx) => { row[h] = round2(arr[idx]) || null; });
-      row['合計'] = round2(total);
-      row['平均'] = round2(total / 12);
-      return row;
-    });
-  }
-
-  function buildLeaveRows() {
-    return (allEmployees || []).map((emp, i) => {
-      const arr = leaveByEmployee[emp.id];
-      const total = arr.reduce((a, b) => a + b, 0);
-      const granted = grantedDaysInRange(emp.hire_date, rangeStart, rangeEnd);
-      const rate = granted > 0 ? round2(total / granted * 100) / 100 : 0;
-      const row = { 'No': i + 1, [fiscalLabel]: emp.name };
-      monthHeaders.forEach((h, idx) => { row[h] = arr[idx] || null; });
-      row['合計'] = total;
-      row['付与日数'] = granted;
-      row['取得率'] = rate;
-      return row;
-    });
-  }
-
-  const wb = XLSX.utils.book_new();
-  const overtimeRows = buildOvertimeRows();
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(overtimeRows), '法定時間外集計');
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(overtimeRows), '所定時間外集計');
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(buildLeaveRows()), '有給休暇取得日数');
-
-  XLSX.writeFile(wb, `${fiscalLabel}_時間外・有給休暇.xlsx`);
+  const wb = buildAnnualWorkbook(ExcelJS, { fiscalLabel, months, overtimeRows, leaveRows });
+  const buffer = await wb.xlsx.writeBuffer();
+  const url = URL.createObjectURL(new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `R${reiwaYear}年度時間外・有給休暇.xlsx`;
+  a.click();
+  URL.revokeObjectURL(url);
 }
 
 const adminTypeLabel = { paid_leave: '有給休暇', business_trip: '出張' };
