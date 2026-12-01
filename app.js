@@ -177,7 +177,109 @@ function formatDateJa(dateStr) {
   return `${m}月${d}日`;
 }
 
-// 表示中の月の打刻漏れを、天気予報の下に日付ごとに一覧表示する
+// 指定した期間の、部署の休日の判定と、承認済みの有給・出張・特別休暇の一覧を取得する
+async function fetchLeaveCalendar(startDate, endDate) {
+  const { data: schedules } = await supabaseClient
+    .from('schedules')
+    .select('date, end_date, type, leave_request_id')
+    .eq('employee_id', employee.id)
+    .lte('date', endDate)
+    .or(`end_date.gte.${startDate},end_date.is.null`)
+    .in('type', ['paid_leave', 'business_trip']);
+
+  // 経理部は全国の祝日、それ以外(土木部)は会社の休業期間を休みにする
+  let isDeptHoliday;
+  if (employee.department === 'accounting') {
+    const { data: holidays } = await supabaseClient
+      .from('holidays')
+      .select('date')
+      .gte('date', startDate)
+      .lte('date', endDate);
+    const holidaySet = new Set((holidays || []).map(h => h.date));
+    isDeptHoliday = d => holidaySet.has(d);
+  } else {
+    const { data: companyHolidays } = await supabaseClient
+      .from('company_holidays')
+      .select('start_date, end_date')
+      .lte('start_date', endDate)
+      .gte('end_date', startDate);
+    isDeptHoliday = d => (companyHolidays || []).some(ch => ch.start_date <= d && ch.end_date >= d);
+  }
+
+  const { data: specialLeaveRequests } = await supabaseClient
+    .from('special_leave_requests')
+    .select('date, status')
+    .eq('employee_id', employee.id)
+    .gte('date', startDate)
+    .lte('date', endDate)
+    .order('created_at', { ascending: true });
+  const specialLeaveStatusByDate = {};
+  (specialLeaveRequests || []).forEach(s => { specialLeaveStatusByDate[s.date] = s.status; });
+
+  // 承認済みの有給・出張・特別休暇の一覧(半休の判定に、申請の日数と日ごとの区分を使う)
+  const leaveRequestIds = (schedules || []).map(s => s.leave_request_id).filter(Boolean);
+  const leaveRequestById = {};
+  if (leaveRequestIds.length > 0) {
+    const { data: lrs } = await supabaseClient.from('leave_requests').select('id, days, day_details').in('id', leaveRequestIds);
+    (lrs || []).forEach(l => { leaveRequestById[l.id] = l; });
+  }
+  const leaves = (schedules || []).map(s => {
+    const lr = leaveRequestById[s.leave_request_id] || {};
+    return { type: s.type, start: s.date, end: s.end_date || s.date, days: lr.days, dayDetails: lr.day_details };
+  });
+  Object.entries(specialLeaveStatusByDate).forEach(([date, st]) => {
+    if (st === 'approved') leaves.push({ type: 'special', start: date, end: date });
+  });
+
+  return { leaves, isDeptHoliday, specialLeaveStatusByDate };
+}
+
+// 期間内(startDate〜cutoff)の出勤すべき日のうち、打刻が無い日(missingDates)と、承認済みの休暇で埋まっている日(leaveDays)を返す
+function classifyNoRecordDays(startDate, cutoff, calendar, existingDates) {
+  const missingDates = [];
+  const leaveDays = [];
+  if (startDate > cutoff) return { missingDates, leaveDays };
+  for (let d = new Date(startDate + 'T00:00:00Z'); d.toISOString().slice(0, 10) <= cutoff; d.setUTCDate(d.getUTCDate() + 1)) {
+    const dateStr = d.toISOString().slice(0, 10);
+    const weekday = d.getUTCDay();
+    if (weekday === 0 || weekday === 6) continue;
+    if (calendar.isDeptHoliday(dateStr)) continue;
+    if (existingDates.has(dateStr)) continue;
+    const leaveInfo = leaveInfoForDate(dateStr, calendar.leaves, null);
+    if (leaveInfo) {
+      leaveDays.push({ date: dateStr, label: leaveLabelWithCredit(leaveInfo) });
+      continue;
+    }
+    missingDates.push(dateStr);
+  }
+  return { missingDates, leaveDays };
+}
+
+// アラートで調べ始める日の下限(これより前は旧システムの期間)
+const ALERT_EARLIEST_DATE = '2026-11-01';
+
+// 打刻漏れのアラートは、下の履歴の表示月に関係なく、常に前月と当月の分を調べる
+async function loadMissingPunchAlert() {
+  const todayStr = getJSTDateStr();
+  const [y, m] = todayStr.split('-').map(Number);
+  let startDate = new Date(Date.UTC(y, m - 2, 1)).toISOString().slice(0, 10); // 前月の1日
+  if (startDate < ALERT_EARLIEST_DATE) startDate = ALERT_EARLIEST_DATE;
+  if (employee.hire_date && startDate < employee.hire_date) startDate = employee.hire_date;
+
+  const { data: records, error } = await supabaseClient
+    .from('time_records')
+    .select('date, clock_in, clock_out')
+    .eq('employee_id', employee.id)
+    .gte('date', startDate)
+    .lte('date', todayStr);
+  if (error) { console.error(error); return; }
+
+  const calendar = await fetchLeaveCalendar(startDate, todayStr);
+  const { missingDates } = classifyNoRecordDays(startDate, todayStr, calendar, new Set(records.map(r => r.date)));
+  renderMissingPunchAlert(missingDates, records, todayStr, calendar.leaves);
+}
+
+// 打刻漏れを、メニューの近くに日付ごとに一覧表示する
 function renderMissingPunchAlert(missingDates, records, todayStr, leaves) {
   const el = document.getElementById('missing-punch-alert');
   if (!el) return;
@@ -218,33 +320,6 @@ async function loadHistory() {
   if (error) { console.error(error); return; }
   currentRecords = records;
 
-  const { data: schedules } = await supabaseClient
-    .from('schedules')
-    .select('date, end_date, type, leave_request_id')
-    .eq('employee_id', employee.id)
-    .lte('date', endDate)
-    .or(`end_date.gte.${startDate},end_date.is.null`)
-    .in('type', ['paid_leave', 'business_trip']);
-
-  const isAccounting = employee.department === 'accounting';
-  let holidaySet = new Set();
-  let companyHolidayRanges = [];
-  if (isAccounting) {
-    const { data: holidays } = await supabaseClient
-      .from('holidays')
-      .select('date')
-      .gte('date', startDate)
-      .lte('date', endDate);
-    holidaySet = new Set((holidays || []).map(h => h.date));
-  } else {
-    const { data: companyHolidays } = await supabaseClient
-      .from('company_holidays')
-      .select('start_date, end_date')
-      .lte('start_date', endDate)
-      .gte('end_date', startDate);
-    companyHolidayRanges = companyHolidays || [];
-  }
-
   const { data: missingRequests } = await supabaseClient
     .from('missing_record_requests')
     .select('date, status')
@@ -255,59 +330,18 @@ async function loadHistory() {
   const missingStatusByDate = {};
   (missingRequests || []).forEach(m => { missingStatusByDate[m.date] = m.status; });
 
-  const { data: specialLeaveRequests } = await supabaseClient
-    .from('special_leave_requests')
-    .select('date, status')
-    .eq('employee_id', employee.id)
-    .gte('date', startDate)
-    .lte('date', endDate)
-    .order('created_at', { ascending: true });
-  const specialLeaveStatusByDate = {};
-  (specialLeaveRequests || []).forEach(s => { specialLeaveStatusByDate[s.date] = s.status; });
-
-  // 承認済みの有給・出張・特別休暇の一覧(半休の判定に、申請の日数を使う)
-  const leaveRequestIds = (schedules || []).map(s => s.leave_request_id).filter(Boolean);
-  const leaveRequestById = {};
-  if (leaveRequestIds.length > 0) {
-    const { data: lrs } = await supabaseClient.from('leave_requests').select('id, days, day_details').in('id', leaveRequestIds);
-    (lrs || []).forEach(l => { leaveRequestById[l.id] = l; });
-  }
-  const leaves = (schedules || []).map(s => {
-    const lr = leaveRequestById[s.leave_request_id] || {};
-    return { type: s.type, start: s.date, end: s.end_date || s.date, days: lr.days, dayDetails: lr.day_details };
-  });
-  Object.entries(specialLeaveStatusByDate).forEach(([date, st]) => {
-    if (st === 'approved') leaves.push({ type: 'special', start: date, end: date });
-  });
+  const calendar = await fetchLeaveCalendar(startDate, endDate);
+  const { leaves, specialLeaveStatusByDate } = calendar;
 
   const existingDates = new Set(records.map(r => r.date));
   const todayStr = getJSTDateStr();
   const cutoff = endDate < todayStr ? endDate : todayStr;
 
-  const missingDates = [];
-  const leaveDays = []; // 打刻は無いが承認済みの有給・出張・特別休暇で埋まっている日
-  if (startDate <= cutoff) {
-    for (let d = new Date(startDate + 'T00:00:00Z'); d.toISOString().slice(0,10) <= cutoff; d.setUTCDate(d.getUTCDate() + 1)) {
-      const dateStr = d.toISOString().slice(0, 10);
-      const weekday = d.getUTCDay();
-      if (weekday === 0 || weekday === 6) continue;
-      if (isAccounting) {
-        if (holidaySet.has(dateStr)) continue;
-      } else {
-        const inCompanyHoliday = companyHolidayRanges.some(ch => ch.start_date <= dateStr && ch.end_date >= dateStr);
-        if (inCompanyHoliday) continue;
-      }
-      if (existingDates.has(dateStr)) continue;
-      const leaveInfo = leaveInfoForDate(dateStr, leaves, null);
-      if (leaveInfo) {
-        leaveDays.push({ date: dateStr, label: leaveLabelWithCredit(leaveInfo) });
-        continue;
-      }
-      missingDates.push(dateStr);
-    }
-  }
+  // leaveDays: 打刻は無いが承認済みの有給・出張・特別休暇で埋まっている日
+  const { missingDates, leaveDays } = classifyNoRecordDays(startDate, cutoff, calendar, existingDates);
 
-  renderMissingPunchAlert(missingDates, records, todayStr, leaves);
+  // アラートは表示中の月に関係なく、前月と当月の分(打刻や申請の後にも更新されるよう、ここから呼ぶ)
+  loadMissingPunchAlert();
 
   const tbody = document.getElementById('history-body');
   if (records.length === 0 && missingDates.length === 0 && leaveDays.length === 0) {
