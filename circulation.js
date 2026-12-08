@@ -307,7 +307,9 @@ function openDetail(id) {
       <button style="background:#6b7280" onclick="skipStep(${c.id})">${esc(s && s.signer ? s.signer.name : '')}さんを飛ばして次へ</button>
       <button style="background:#9ca3af" onclick="cancelCirculation(${c.id})">この回覧を取り下げる</button>`;
   }
-  if (c.status === 'completed') actions += `<button onclick="downloadStamped(${c.id})">押印済みPDFをダウンロード</button>`;
+  if (c.status === 'completed') {
+    actions += c.files.map((f, i) => `<button onclick="downloadStamped(${c.id}, ${i})">押印済みPDFをダウンロード${c.files.length > 1 ? `:${esc(f.name)}` : ''}</button>`).join('');
+  }
   if (employee.is_admin) actions += `<button style="background:#dc2626" onclick="deleteCirculation(${c.id})">削除(管理者)</button>`;
 
   document.getElementById('circ-detail').innerHTML = `
@@ -424,6 +426,8 @@ const PDFJS_BASE = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38';
 const ZOOM_STEPS = [1, 1.5, 2, 3];
 const fileCache = new Map();  // 保存場所 → ファイル(何度もダウンロードしないため)
 const pendingMarks = {};      // 回覧id → 確定前のハンコ(閉じても画面を開いている間は残る)
+const seenFiles = {};         // 回覧id → 開いたことのあるファイルの番号
+const fileNo = i => ['①', '②', '③'][i] || '';
 let pdfjsPromise = null;
 let viewer = null;
 
@@ -456,8 +460,15 @@ async function openViewer(id) {
   const c = circulations.find(x => x.id === id);
   if (!c) return;
   closeViewer();
-  const current = viewer = { id, canStamp: isMyTurn(c), zoom: 0, pages: [], selected: -1, observer: null };
+  const current = viewer = { id, canStamp: isMyTurn(c), zoom: 0, pages: [], selected: -1, observer: null, file: 0, docs: [], scroll: [] };
   if (viewer.canStamp && !pendingMarks[id]) pendingMarks[id] = [];
+  if (!seenFiles[id]) seenFiles[id] = new Set();
+  seenFiles[id].add(0);
+
+  // 添付が2件以上のときは、タブで1件ずつ表示する
+  const tabsEl = document.getElementById('viewer-tabs');
+  tabsEl.innerHTML = c.files.map((f, i) => `<span class="viewer-tab ${i === 0 ? 'active' : ''}" onclick="showViewerFile(${i})">${fileNo(i)}${esc(f.name)}</span>`).join('');
+  tabsEl.style.display = c.files.length > 1 ? 'flex' : 'none';
 
   const pagesEl = document.getElementById('viewer-pages');
   document.getElementById('viewer-title').textContent = c.title;
@@ -488,13 +499,17 @@ async function openViewer(id) {
   if (viewer !== current) return;
   pagesEl.innerHTML = '';
 
+  // 読み込み中でもタブを切り替えられるように、先にファイルごとの入れ物を作る
+  current.docs = c.files.map((file, f) => {
+    const wrap = document.createElement('div');
+    wrap.style.display = f === current.file ? '' : 'none';
+    wrap.innerHTML = `<div class="viewer-file"><span>${esc(file.name)}</span><span class="circ-route-btn" onclick="openCircFile(${c.id}, ${f})">原本を開く</span></div><div></div>`;
+    pagesEl.appendChild(wrap);
+    return wrap;
+  });
+
   for (let f = 0; f < c.files.length; f++) {
-    const head = document.createElement('div');
-    head.className = 'viewer-file';
-    head.innerHTML = `<span>${esc(c.files[f].name)}</span><span class="circ-route-btn" onclick="openCircFile(${c.id}, ${f})">原本を開く</span>`;
-    pagesEl.appendChild(head);
-    const box = document.createElement('div');
-    pagesEl.appendChild(box);
+    const box = current.docs[f].lastElementChild;
     try {
       if (!pdfjs) throw new Error('表示の部品を読み込めませんでした');
       const blob = await fetchCircFile(c.files[f].path);
@@ -526,6 +541,21 @@ async function openViewer(id) {
       box.innerHTML = '<p class="viewer-msg">このファイルは画面に表示できません(パスワード保護などの可能性があります)。「原本を開く」で確認してください。</p>';
     }
   }
+}
+
+function showViewerFile(index) {
+  if (!viewer || index === viewer.file) return;
+  const pagesEl = document.getElementById('viewer-pages');
+  viewer.scroll[viewer.file] = pagesEl.scrollTop;
+  viewer.file = index;
+  viewer.docs.forEach((wrap, i) => { wrap.style.display = i === index ? '' : 'none'; });
+  document.querySelectorAll('.viewer-tab').forEach((tab, i) => tab.classList.toggle('active', i === index));
+  pagesEl.scrollTop = viewer.scroll[index] || 0;
+  seenFiles[viewer.id].add(index);
+  // 見えていないファイルのハンコを誤って消さないように、選択を外す
+  viewer.selected = -1;
+  drawMarks();
+  updateViewerTools();
 }
 
 function closeViewer() {
@@ -699,7 +729,10 @@ async function confirmStamp() {
   const message = marks.length
     ? `ハンコ${marks.length}個を確定して、回覧済にします。確定後は変更できません。よろしいですか?`
     : 'ハンコを置かずに、回覧済にします。よろしいですか?';
-  if (!confirm(message)) return;
+  const c = circulations.find(x => x.id === id);
+  const unseen = c.files.map((f, i) => `${fileNo(i)}${f.name}`).filter((_, i) => !seenFiles[id].has(i));
+  const warning = unseen.length ? `まだ開いていないファイルがあります。\n${unseen.join('\n')}\n\n` : '';
+  if (!confirm(warning + message)) return;
   if (!(await ensureSession())) return;
   showLoadingOverlay();
   const { error } = await supabaseClient.rpc('stamp_circulation', { p_id: id, p_comment: comment, p_marks: marks });
@@ -752,45 +785,42 @@ function drawMarkOnPdf(page, image, m) {
   });
 }
 
-async function buildStampedPdf(c) {
-  const out = await PDFLib.PDFDocument.create();
+// f番目の添付ファイルに、ハンコを重ねたPDFを作る
+async function buildStampedPdf(c, f) {
+  const file = c.files[f];
+  let blob;
+  try {
+    blob = await fetchCircFile(file.path);
+  } catch (e) {
+    throw new Error(`${file.name} を取得できませんでした: ${e.message}`);
+  }
+  let pdf;
+  try {
+    pdf = await PDFLib.PDFDocument.load(await blob.arrayBuffer());
+  } catch (e) {
+    throw new Error(`${file.name} はハンコを重ねられないPDFです(パスワード保護などの可能性があります)。「原本を開く」から保存してください。`);
+  }
+  const pages = pdf.getPages();
   const images = new Map();
-  for (let f = 0; f < c.files.length; f++) {
-    const file = c.files[f];
-    let blob;
-    try {
-      blob = await fetchCircFile(file.path);
-    } catch (e) {
-      throw new Error(`${file.name} を取得できませんでした: ${e.message}`);
-    }
-    let src;
-    try {
-      src = await PDFLib.PDFDocument.load(await blob.arrayBuffer());
-    } catch (e) {
-      throw new Error(`${file.name} はハンコを重ねられないPDFです(パスワード保護などの可能性があります)。「原本を開く」から保存してください。`);
-    }
-    const pages = await out.copyPages(src, src.getPageIndices());
-    pages.forEach(page => out.addPage(page));
-    for (const s of c.steps.filter(s => s.status === 'done')) {
-      const name = s.signer ? s.signer.name : '';
-      for (const m of (s.marks || []).filter(m => m.f === f && m.p < pages.length)) {
-        if (!images.has(name)) images.set(name, await out.embedPng(sealDataUrl(name)));
-        drawMarkOnPdf(pages[m.p], images.get(name), m);
-      }
+  for (const s of c.steps.filter(s => s.status === 'done')) {
+    const name = s.signer ? s.signer.name : '';
+    for (const m of (s.marks || []).filter(m => m.f === f && m.p < pages.length)) {
+      if (!images.has(name)) images.set(name, await pdf.embedPng(sealDataUrl(name)));
+      drawMarkOnPdf(pages[m.p], images.get(name), m);
     }
   }
-  return out.save();
+  return pdf.save();
 }
 
-async function downloadStamped(id) {
+async function downloadStamped(id, f) {
   const c = circulations.find(x => x.id === id);
   if (!c) return;
   showLoadingOverlay();
   try {
-    const url = URL.createObjectURL(new Blob([await buildStampedPdf(c)], { type: 'application/pdf' }));
+    const url = URL.createObjectURL(new Blob([await buildStampedPdf(c, f)], { type: 'application/pdf' }));
     const a = document.createElement('a');
     a.href = url;
-    a.download = `回覧_${c.title.replace(/[\\/:*?"<>|]/g, '_')}.pdf`;
+    a.download = `${c.files[f].name.replace(/\.pdf$/i, '').replace(/[\\/:*?"<>|]/g, '_')}_押印済み.pdf`;
     a.click();
     URL.revokeObjectURL(url);
   } catch (e) {
