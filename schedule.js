@@ -281,6 +281,7 @@ function buildPayload() {
   const end = isAllday ? null : document.getElementById('new-end').value;
 
   if (!title) { alert('件名を入力してください'); return null; }
+  if (!isAllday && (!start || !end)) { alert('開始時刻と終了時刻の両方を入力してください(時刻が不要な場合は「終日」にチェック)'); return null; }
 
   return {
     title: title,
