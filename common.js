@@ -85,6 +85,10 @@ async function requireEmployee() {
   const adminLink = document.getElementById('nav-admin-link');
   if (adminLink) adminLink.style.display = emp.is_admin ? 'inline-block' : 'none';
 
+  // 回覧はテスト中のため、管理者と嶋木(id 1)にだけメニューを出す。全員に出す時はこの絞り込みを外す
+  const circLink = document.getElementById('nav-circ-link');
+  if (circLink) circLink.style.display = (emp.is_admin || emp.id === 1) ? 'inline-block' : 'none';
+
   return emp;
 }
 // 秒・ミリ秒を切り捨てた現在時刻のISO文字列を返す(打刻の記録に秒は不要なため)

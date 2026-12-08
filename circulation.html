@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>書類の回覧(テスト)</title>
+<link rel="stylesheet" href="style.css">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<!-- 回覧欄つきPDFの作成用 -->
+<script src="https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
+</head>
+<body>
+<h2>書類の回覧(テスト)</h2>
+
+<div id="login-box" style="display:none">
+  <input id="email" type="email" placeholder="メールアドレス">
+  <input id="password" type="password" placeholder="パスワード">
+  <button onclick="login()">ログイン</button>
+  <p id="login-error" style="color:red"></p>
+</div>
+
+<div id="main-box" style="display:none">
+  <p id="welcome"></p>
+  <div class="nav-links">
+    <a href="index.html" class="nav-link">勤怠</a>
+    <a href="schedule.html" class="nav-link">スケジュール</a>
+    <a href="leave.html" class="nav-link">申請</a>
+    <a href="circulation.html" class="nav-link active">回覧(テスト)</a>
+    <a href="admin.html" class="nav-link" id="nav-admin-link" style="display:none">管理</a>
+  </div>
+  <button style="background:#9ca3af" onclick="logout()">ログアウト</button>
+
+  <p id="circ-error" style="color:#dc2626"></p>
+
+  <h3 id="my-turn-title">自分の番(押印待ち)</h3>
+  <div id="my-turn-list"></div>
+
+  <details>
+    <summary>新規回覧</summary>
+    <label>件名</label>
+    <input id="new-title" placeholder="例:安全書類の確認">
+    <label>備考(任意)</label>
+    <textarea id="new-note" rows="2"></textarea>
+    <label>PDF(1〜3件、1件10MBまで)</label>
+    <!-- 標準のファイル欄は欄全体が反応してしまうので隠し、ボタンからだけ開く -->
+    <div class="circ-file-row">
+      <input type="file" id="new-file-1" accept="application/pdf" onchange="updateFileRow(1)" hidden>
+      <button type="button" class="small circ-pick-btn" onclick="pickNewFile(1)">ファイルを選択</button>
+      <span class="circ-file-name" id="file-name-1">選択されていません</span>
+      <span class="circ-route-btn" id="clear-file-1" style="display:none" onclick="clearNewFile(1)">外す</span>
+    </div>
+    <div class="circ-file-row">
+      <input type="file" id="new-file-2" accept="application/pdf" onchange="updateFileRow(2)" hidden>
+      <button type="button" class="small circ-pick-btn" onclick="pickNewFile(2)">ファイルを選択</button>
+      <span class="circ-file-name" id="file-name-2">選択されていません</span>
+      <span class="circ-route-btn" id="clear-file-2" style="display:none" onclick="clearNewFile(2)">外す</span>
+    </div>
+    <div class="circ-file-row">
+      <input type="file" id="new-file-3" accept="application/pdf" onchange="updateFileRow(3)" hidden>
+      <button type="button" class="small circ-pick-btn" onclick="pickNewFile(3)">ファイルを選択</button>
+      <span class="circ-file-name" id="file-name-3">選択されていません</span>
+      <span class="circ-route-btn" id="clear-file-3" style="display:none" onclick="clearNewFile(3)">外す</span>
+    </div>
+    <label style="display:block; margin-top:10px;">回覧ルート(上から順に回ります)</label>
+    <label style="display:block; font-size:13px; color:#6b7280;">保存したルート(自分専用)から入れる</label>
+    <select id="saved-route" onchange="applySavedRoute()"></select>
+    <button type="button" class="small" style="background:#9ca3af" onclick="deleteSavedRoute()">選んでいる保存ルートを削除</button>
+    <select id="route-person"></select>
+    <button type="button" style="background:#6b7280" onclick="addRoutePerson()">ルートに追加</button>
+    <div id="route-list"></div>
+    <label style="display:flex; align-items:center; gap:8px; width:auto;">
+      <input type="checkbox" id="save-route" style="width:auto; margin:0;" onchange="onSaveRouteToggle()">
+      このルートを保存する
+    </label>
+    <input id="save-route-name" placeholder="ルート名(例:稟議(土木))" style="display:none">
+    <button onclick="createCirculation()">回覧を始める</button>
+  </details>
+
+  <h3>回覧中</h3>
+  <div id="ongoing-list"></div>
+
+  <details>
+    <summary>終了した回覧(完了・差し戻し・取り下げ)</summary>
+    <div id="finished-list"></div>
+  </details>
+</div>
+
+<div class="modal-bg" id="circ-modal-bg">
+  <div class="modal" style="max-width: 560px;">
+    <div id="circ-detail"></div>
+    <button style="background:#9ca3af" onclick="closeDetail()">閉じる</button>
+  </div>
+</div>
+
+<script src="common.js"></script>
+<script src="circulation.js"></script>
+</body>
+</html>
