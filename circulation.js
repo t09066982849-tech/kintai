@@ -166,6 +166,46 @@ function clearNewFile(n) {
   updateFileRow(n);
 }
 
+// ドロップされたPDFを、空いている欄に順に入れる
+function addDroppedFiles(list) {
+  const empty = [1, 2, 3].filter(n => document.getElementById(`new-file-${n}`).files.length === 0);
+  const skipped = [];
+  Array.from(list).forEach(file => {
+    if (file.type !== 'application/pdf') { skipped.push(`${file.name}(PDFではありません)`); return; }
+    if (file.size > MAX_FILE_BYTES) { skipped.push(`${file.name}(10MBを超えています)`); return; }
+    const n = empty.shift();
+    if (!n) { skipped.push(`${file.name}(添付は3件までです)`); return; }
+    const data = new DataTransfer();
+    data.items.add(file);
+    document.getElementById(`new-file-${n}`).files = data.files;
+    updateFileRow(n);
+  });
+  if (skipped.length) alert(`次のファイルは入れていません。\n${skipped.join('\n')}`);
+}
+
+function setupFileDrop() {
+  const zone = document.getElementById('file-drop');
+  const hasFiles = e => Array.from(e.dataTransfer.types).includes('Files');
+  // 枠の外に落としても、ブラウザがPDFを開いて画面が切り替わらないようにする
+  window.addEventListener('dragover', e => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    const inside = zone.contains(e.target);
+    e.dataTransfer.dropEffect = inside ? 'copy' : 'none';
+    zone.classList.toggle('over', inside);
+  });
+  window.addEventListener('dragleave', e => {
+    if (!e.relatedTarget) zone.classList.remove('over');
+  });
+  window.addEventListener('drop', e => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    zone.classList.remove('over');
+    if (zone.contains(e.target)) addDroppedFiles(e.dataTransfer.files);
+  });
+}
+setupFileDrop();
+
 const MAX_ROUTE = 30; // DB側の上限と同じ
 
 // 名前をタップした順にルートへ入れる。もう一度タップすると外す

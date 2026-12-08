@@ -30,6 +30,11 @@ button.small { width: auto; padding: 4px 10px; font-size: 13px; }
 .circ-person.selected { background: #dbeafe; border-color: #2563eb; font-weight: bold; }
 .circ-person b { display: inline-block; min-width: 18px; margin-right: 4px; border-radius: 9px; background: #2563eb; color: #fff; font-size: 12px; line-height: 18px; }
 .circ-file-row { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+.circ-drop { border: 2px dashed #9ca3af; border-radius: 8px; padding: 6px 10px; margin: 6px 0; }
+.circ-drop.over { border-color: #2563eb; background: #dbeafe; }
+.circ-drop-hint { font-size: 13px; color: #6b7280; }
+/* スマホなど指で操作する端末はドラッグできないので、枠と案内を出さない */
+@media (hover: none) { .circ-drop { border: none; padding: 0; } .circ-drop-hint { display: none; } }
 button.small.circ-pick-btn { background: #e5e7eb; color: #111827; border: 1px solid #9ca3af; margin: 0; padding: 6px 12px; white-space: nowrap; flex: none; }
 .circ-file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
 .circ-file-row .circ-route-btn { white-space: nowrap; }

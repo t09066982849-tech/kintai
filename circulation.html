@@ -43,6 +43,8 @@
     <textarea id="new-note" rows="2"></textarea>
     <label>PDF(1〜3件、1件10MBまで)</label>
     <!-- 標準のファイル欄は欄全体が反応してしまうので隠し、ボタンからだけ開く -->
+    <div id="file-drop" class="circ-drop">
+    <div class="circ-drop-hint">ここにPDFをドロップできます(まとめて可)</div>
     <div class="circ-file-row">
       <input type="file" id="new-file-1" accept="application/pdf" onchange="updateFileRow(1)" hidden>
       <button type="button" class="small circ-pick-btn" onclick="pickNewFile(1)">ファイルを選択</button>
@@ -60,6 +62,7 @@
       <button type="button" class="small circ-pick-btn" onclick="pickNewFile(3)">ファイルを選択</button>
       <span class="circ-file-name" id="file-name-3">選択されていません</span>
       <span class="circ-route-btn" id="clear-file-3" style="display:none" onclick="clearNewFile(3)">外す</span>
+    </div>
     </div>
     <label style="display:block; margin-top:10px;">回覧ルート(上から順に回ります)</label>
     <label style="display:block; font-size:13px; color:#6b7280;">保存したルート(自分専用)から入れる</label>
