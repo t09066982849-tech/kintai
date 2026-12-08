@@ -25,6 +25,10 @@ button.small { width: auto; padding: 4px 10px; font-size: 13px; }
 .circ-route-no { color: #6b7280; width: 20px; }
 .circ-route-name { flex: 1; }
 .circ-route-btn { cursor: pointer; user-select: none; border: 1px solid #d1d5db; border-radius: 6px; padding: 4px 10px; background: #f9fafb; }
+.circ-picker { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 4px; margin: 6px 0; }
+.circ-person { cursor: pointer; user-select: none; border: 1px solid #d1d5db; border-radius: 6px; padding: 8px 4px; background: #f9fafb; font-size: 14px; text-align: center; }
+.circ-person.selected { background: #dbeafe; border-color: #2563eb; font-weight: bold; }
+.circ-person b { display: inline-block; min-width: 18px; margin-right: 4px; border-radius: 9px; background: #2563eb; color: #fff; font-size: 12px; line-height: 18px; }
 .circ-file-row { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
 button.small.circ-pick-btn { background: #e5e7eb; color: #111827; border: 1px solid #9ca3af; margin: 0; padding: 6px 12px; white-space: nowrap; flex: none; }
 .circ-file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }

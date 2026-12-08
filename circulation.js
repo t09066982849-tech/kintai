@@ -43,7 +43,6 @@ async function init() {
     .order('id');
   if (error) console.error(error);
   people = (data || []).filter(p => p.id !== TEST_EMPLOYEE_ID);
-  document.getElementById('route-person').innerHTML = people.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
 
   renderRoute();
   loadSavedRoutes();
@@ -167,12 +166,25 @@ function clearNewFile(n) {
   updateFileRow(n);
 }
 
-function addRoutePerson() {
-  const id = Number(document.getElementById('route-person').value);
-  if (!id) return;
-  if (route.includes(id)) { alert('その人は、すでにルートに入っています'); return; }
-  route.push(id);
+const MAX_ROUTE = 30; // DB側の上限と同じ
+
+// 名前をタップした順にルートへ入れる。もう一度タップすると外す
+function toggleRoutePerson(id) {
+  const at = route.indexOf(id);
+  if (at >= 0) {
+    route.splice(at, 1);
+  } else {
+    if (route.length >= MAX_ROUTE) { alert(`回覧ルートは${MAX_ROUTE}人までです`); return; }
+    route.push(id);
+  }
   renderRoute();
+}
+
+function renderPicker() {
+  document.getElementById('route-picker').innerHTML = people.map(p => {
+    const at = route.indexOf(p.id);
+    return `<span class="circ-person ${at >= 0 ? 'selected' : ''}" onclick="toggleRoutePerson(${p.id})">${at >= 0 ? `<b>${at + 1}</b>` : ''}${esc(p.name)}</span>`;
+  }).join('');
 }
 
 function moveRoute(index, diff) {
@@ -193,6 +205,7 @@ function personName(id) {
 }
 
 function renderRoute() {
+  renderPicker();
   const el = document.getElementById('route-list');
   if (route.length === 0) { el.innerHTML = '<p style="color:#6b7280; font-size:14px;">まだ誰も入っていません</p>'; return; }
   // 並べ替えのボタンは続けて押せるよう、button ではなく span にする(全画面共通の連打防止の対象外)

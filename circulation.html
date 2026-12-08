@@ -65,8 +65,8 @@
     <label style="display:block; font-size:13px; color:#6b7280;">保存したルート(自分専用)から入れる</label>
     <select id="saved-route" onchange="applySavedRoute()"></select>
     <button type="button" class="small" style="background:#9ca3af" onclick="deleteSavedRoute()">選んでいる保存ルートを削除</button>
-    <select id="route-person"></select>
-    <button type="button" style="background:#6b7280" onclick="addRoutePerson()">ルートに追加</button>
+    <div style="font-size:13px; color:#6b7280;">回す順に名前をタップ(もう一度タップすると外れます)</div>
+    <div id="route-picker" class="circ-picker"></div>
     <div id="route-list"></div>
     <label style="display:flex; align-items:center; gap:8px; width:auto;">
       <input type="checkbox" id="save-route" style="width:auto; margin:0;" onchange="onSaveRouteToggle()">
