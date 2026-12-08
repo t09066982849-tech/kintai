@@ -29,6 +29,27 @@ button.small { width: auto; padding: 4px 10px; font-size: 13px; }
 button.small.circ-pick-btn { background: #e5e7eb; color: #111827; border: 1px solid #9ca3af; margin: 0; padding: 6px 12px; white-space: nowrap; flex: none; }
 .circ-file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
 .circ-file-row .circ-route-btn { white-space: nowrap; }
+/* 書類の表示とハンコ(画面全体に重ねる) */
+.viewer { position: fixed; top: 0; left: 0; right: 0; bottom: 0; z-index: 1000; background: #4b5563; display: flex; flex-direction: column; }
+.viewer-bar { display: flex; align-items: center; gap: 8px; padding: 8px; background: #fff; font-size: 14px; }
+.viewer-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: bold; }
+.viewer-bar .circ-route-btn { white-space: nowrap; }
+.viewer-pages { flex: 1; overflow: auto; padding: 8px; }
+.viewer-file { display: flex; justify-content: space-between; align-items: center; gap: 8px; color: #fff; font-size: 13px; margin: 4px 0; }
+.viewer-file .circ-route-btn { color: #111827; white-space: nowrap; }
+.viewer-msg { color: #fff; font-size: 14px; }
+.viewer-page { position: relative; margin: 0 auto 8px; background: #fff; overflow: hidden; cursor: crosshair; }
+.viewer-page canvas { display: block; width: 100%; height: 100%; }
+.viewer-mark { position: absolute; transform: translate(-50%, -50%); pointer-events: none; user-select: none; }
+.viewer-mark.mine { pointer-events: auto; touch-action: none; cursor: move; }
+.viewer-mark.selected { outline: 2px dashed #2563eb; }
+.viewer-tools { background: #fff; padding: 6px 8px; }
+.viewer-hint { font-size: 12px; color: #6b7280; }
+.viewer-row { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.viewer-row input { flex: 1; min-width: 0; margin: 4px 0; }
+.viewer-row input[type="range"] { padding: 0; }
+.viewer-row button { width: auto; margin: 4px 0; white-space: nowrap; font-size: 14px; }
+.viewer-row .circ-route-btn { white-space: nowrap; }
 /* 有給の日ごとの区分(ラジオボタン)。日付の下に4つの選択肢を横一列に並べる */
 .day-row { border: 1px solid #e5e7eb; border-radius: 6px; padding: 6px 8px; margin: 6px 0; }
 .day-date { font-weight: bold; font-size: 14px; margin-bottom: 4px; }

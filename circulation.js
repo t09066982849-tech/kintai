@@ -101,7 +101,7 @@ function onSaveRouteToggle() {
 async function loadCirculations() {
   const { data, error } = await supabaseClient
     .from('circulations')
-    .select('*, creator:employees!circulations_created_by_fkey(name), circulation_steps(id, step_order, employee_id, status, comment, acted_at, acted_by, signer:employees!circulation_steps_employee_id_fkey(name), actor:employees!circulation_steps_acted_by_fkey(name))')
+    .select('*, creator:employees!circulations_created_by_fkey(name), circulation_steps(id, step_order, employee_id, status, comment, marks, acted_at, acted_by, signer:employees!circulation_steps_employee_id_fkey(name), actor:employees!circulation_steps_acted_by_fkey(name))')
     .order('created_at', { ascending: false })
     .limit(200);
   if (error) {
@@ -216,6 +216,14 @@ async function createCirculation() {
   if (files.some(f => f.type !== 'application/pdf')) { alert('添付できるのはPDFだけです'); return; }
   if (files.some(f => f.size > MAX_FILE_BYTES)) { alert('1件10MBまでです'); return; }
   if (route.length === 0) { alert('回覧ルートを指定してください'); return; }
+  // 保護されたPDFは、後で押印済みPDFを作れないので先に知らせる
+  for (const f of files) {
+    try {
+      await PDFLib.PDFDocument.load(await f.arrayBuffer());
+    } catch (e) {
+      if (!confirm(`「${f.name}」は保護されたPDFなどのため、ハンコを重ねたPDFをダウンロードできません。このまま回覧しますか?`)) return;
+    }
+  }
   const saveRoute = document.getElementById('save-route').checked;
   const routeName = document.getElementById('save-route-name').value.trim() || title;
   const sameName = saveRoute && savedRoutes.find(r => r.name === routeName);
@@ -279,7 +287,7 @@ function openDetail(id) {
   const mine = isMyTurn(c);
   const canManage = c.status === 'circulating' && (c.created_by === employee.id || employee.is_admin);
 
-  const fileButtons = (c.files || []).map((f, i) => `<button class="small" onclick="openCircFile(${c.id}, ${i})">開く:${esc(f.name)}</button>`).join(' ');
+  const fileNames = (c.files || []).map(f => `<div class="circ-card-meta">添付:${esc(f.name)}</div>`).join('');
   const rows = c.steps.map(s => {
     const skippedBy = s.status === 'skipped' && s.actor ? `<div class="circ-card-meta">${esc(s.actor.name)}が飛ばしました(${jstDateTime(s.acted_at)})</div>` : '';
     const when = (s.status === 'done' || s.status === 'returned') ? `<div class="circ-card-meta">${jstDateTime(s.acted_at)}</div>` : '';
@@ -289,9 +297,8 @@ function openDetail(id) {
   let actions = '';
   if (mine) {
     actions += `
-      <label>コメント(任意。差し戻す場合は理由を入力)</label>
+      <label>差し戻す場合の理由</label>
       <textarea id="act-comment" rows="2"></textarea>
-      <button onclick="stampCirculation(${c.id})">回覧済(押印)</button>
       <button style="background:#dc2626" onclick="returnCirculation(${c.id})">差し戻し</button>`;
   }
   if (canManage) {
@@ -300,14 +307,15 @@ function openDetail(id) {
       <button style="background:#6b7280" onclick="skipStep(${c.id})">${esc(s && s.signer ? s.signer.name : '')}さんを飛ばして次へ</button>
       <button style="background:#9ca3af" onclick="cancelCirculation(${c.id})">この回覧を取り下げる</button>`;
   }
-  if (c.status === 'completed') actions += `<button onclick="downloadStamped(${c.id})">回覧欄つきPDFをダウンロード</button>`;
+  if (c.status === 'completed') actions += `<button onclick="downloadStamped(${c.id})">押印済みPDFをダウンロード</button>`;
   if (employee.is_admin) actions += `<button style="background:#dc2626" onclick="deleteCirculation(${c.id})">削除(管理者)</button>`;
 
   document.getElementById('circ-detail').innerHTML = `
     <h3>${esc(c.title)}</h3>
     <p class="circ-card-meta">${circStatusLabel[c.status]} ・ 出した人:${esc(c.creator ? c.creator.name : '')} ・ ${jstDateTime(c.created_at)}</p>
     ${c.note ? `<p style="white-space:pre-wrap">${esc(c.note)}</p>` : ''}
-    <p>${fileButtons}</p>
+    ${fileNames}
+    <button onclick="openViewer(${c.id})">${mine ? '書類を開いて押印する' : '書類を見る'}</button>
     <table><thead><tr><th>順</th><th>氏名</th><th>印</th><th>コメント</th></tr></thead><tbody>${rows}</tbody></table>
     ${actions}`;
   document.getElementById('circ-modal-bg').style.display = 'flex';
@@ -334,12 +342,6 @@ async function callCirculation(fn, params, doneMessage) {
   else if (doneMessage) alert(doneMessage);
   closeDetail();
   loadCirculations();
-}
-
-function stampCirculation(id) {
-  const comment = document.getElementById('act-comment').value;
-  if (!confirm('回覧済として押印します。よろしいですか?')) return;
-  callCirculation('stamp_circulation', { p_id: id, p_comment: comment }, '押印しました。');
 }
 
 function returnCirculation(id) {
@@ -375,103 +377,409 @@ async function deleteCirculation(id) {
   loadCirculations();
 }
 
-/* ---- 回覧欄つきPDF ---- */
+/* ---- ハンコ ---- */
 
-const PAGE_W = 1240; // A4(150dpi相当)
-const PAGE_H = 1754;
-const ROWS_PER_PAGE = 11;
+const PT_PER_MM = 72 / 25.4;
+const MAX_MARKS = 100;
+const sealImages = new Map();
 
-function wrapText(ctx, text, maxWidth, maxLines) {
-  const lines = [];
-  let line = '';
-  for (const ch of String(text || '').replace(/\r?\n/g, ' ')) {
-    if (ctx.measureText(line + ch).width > maxWidth) {
-      lines.push(line);
-      line = ch;
-      if (lines.length === maxLines) break;
-    } else {
-      line += ch;
-    }
+// 名前だけの丸印を画像にする(画面とPDFで同じ画像を使う)
+function sealDataUrl(fullName) {
+  const name = sealName(fullName);
+  if (sealImages.has(name)) return sealImages.get(name);
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 300;
+  const ctx = canvas.getContext('2d');
+  ctx.strokeStyle = ctx.fillStyle = '#c0261c';
+  ctx.lineWidth = 14;
+  ctx.beginPath();
+  ctx.arc(150, 150, 140, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // 縦書き。長い名前は2列にする(右の列から読む)
+  const chars = Array.from(name.replace(/[\s　]/g, ''));
+  let columns = [chars];
+  if (chars.length > 3) {
+    const first = name.startsWith('伊豆倉') ? 3 : Math.ceil(chars.length / 2);
+    columns = [chars.slice(0, first), chars.slice(first)];
   }
-  if (lines.length < maxLines && line) lines.push(line);
-  else if (lines.length === maxLines && line) lines[maxLines - 1] = lines[maxLines - 1].slice(0, -1) + '…';
-  return lines;
+  const longest = Math.max(...columns.map(col => col.length));
+  const size = columns.length === 1 ? [0, 160, 108, 78][longest] : Math.min(72, Math.floor(210 / longest));
+  ctx.font = `bold ${size}px "Yu Mincho", "YuMincho", "Hiragino Mincho ProN", "Noto Serif JP", serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  columns.forEach((col, i) => {
+    const x = columns.length === 1 ? 150 : 150 + (i === 0 ? 1 : -1) * size * 0.55;
+    col.forEach((ch, j) => ctx.fillText(ch, x, 150 - (col.length - 1) * size / 2 + j * size));
+  });
+
+  const url = canvas.toDataURL('image/png');
+  sealImages.set(name, url);
+  return url;
 }
 
-// 回覧欄(氏名・印・日時・コメント)を画像として描く(日本語のフォントをPDFに埋め込まずに済ませる)
-function drawRecordPage(c, steps, pageNo, pageCount) {
-  const canvas = document.createElement('canvas');
-  canvas.width = PAGE_W;
-  canvas.height = PAGE_H;
-  const ctx = canvas.getContext('2d');
-  const font = size => `${size}px "Meiryo", "Hiragino Kaku Gothic ProN", "Noto Sans JP", sans-serif`;
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, PAGE_W, PAGE_H);
-  ctx.fillStyle = '#111111';
-  ctx.textBaseline = 'middle';
+/* ---- 書類の表示 ---- */
 
-  ctx.font = 'bold ' + font(44);
-  ctx.fillText(`回覧記録${pageCount > 1 ? `(${pageNo}/${pageCount})` : ''}`, 70, 90);
-  ctx.font = font(28);
-  wrapText(ctx, `件名:${c.title}`, 1100, 2).forEach((l, i) => ctx.fillText(l, 70, 160 + i * 38));
-  ctx.fillText(`出した人:${c.creator ? c.creator.name : ''}  開始:${jstDateTime(c.created_at)}  完了:${jstDateTime(c.completed_at)}`, 70, 250);
+const PDFJS_BASE = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38';
+const ZOOM_STEPS = [1, 1.5, 2, 3];
+const fileCache = new Map();  // 保存場所 → ファイル(何度もダウンロードしないため)
+const pendingMarks = {};      // 回覧id → 確定前のハンコ(閉じても画面を開いている間は残る)
+let pdfjsPromise = null;
+let viewer = null;
 
-  const cols = [70, 140, 400, 590, 1170]; // 順 / 氏名 / 印 / コメント
-  let y = 300;
-  const line = (x1, y1, x2, y2) => { ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); };
-  ctx.strokeStyle = '#444444';
-  ctx.lineWidth = 2;
-  ctx.fillStyle = '#f3f4f6';
-  ctx.fillRect(cols[0], y, cols[4] - cols[0], 56);
-  ctx.fillStyle = '#111111';
-  ctx.font = font(26);
-  ['順', '氏名', '印', 'コメント・日時'].forEach((t, i) => ctx.fillText(t, cols[i] + 12, y + 28));
-  line(cols[0], y, cols[4], y);
-  y += 56;
-  line(cols[0], y, cols[4], y);
+function loadPdfjs() {
+  if (!pdfjsPromise) {
+    pdfjsPromise = import(`${PDFJS_BASE}/legacy/build/pdf.min.mjs`).then(lib => {
+      lib.GlobalWorkerOptions.workerSrc = `${PDFJS_BASE}/legacy/build/pdf.worker.min.mjs`;
+      return lib;
+    });
+    pdfjsPromise.catch(() => { pdfjsPromise = null; });
+  }
+  return pdfjsPromise;
+}
 
-  const rowH = 124;
-  steps.forEach(s => {
-    ctx.fillStyle = '#111111';
-    ctx.font = font(28);
-    ctx.fillText(String(s.step_order), cols[0] + 16, y + rowH / 2);
-    ctx.fillText(s.signer ? s.signer.name : '', cols[1] + 12, y + rowH / 2);
-    if (s.status === 'done') {
-      const cx = (cols[2] + cols[3]) / 2, cy = y + rowH / 2;
-      ctx.strokeStyle = '#b3271f';
-      ctx.lineWidth = 4;
-      ctx.beginPath(); ctx.arc(cx, cy, 54, 0, Math.PI * 2); ctx.stroke();
-      ctx.fillStyle = '#b3271f';
-      ctx.textAlign = 'center';
-      const name = sealName(s.signer ? s.signer.name : '');
-      let size = 32;
-      ctx.font = 'bold ' + font(size);
-      while (ctx.measureText(name).width > 96 && size > 14) { size -= 2; ctx.font = 'bold ' + font(size); }
-      ctx.fillText(name, cx, cy - 8);
-      ctx.font = font(18);
-      ctx.fillText(jstMonthDay(s.acted_at), cx, cy + 26);
-      ctx.textAlign = 'left';
-      ctx.strokeStyle = '#444444';
-      ctx.lineWidth = 2;
-    } else {
-      ctx.fillStyle = '#6b7280';
-      ctx.fillText(stepStatusLabel[s.status], cols[2] + 40, y + rowH / 2);
+async function fetchCircFile(path) {
+  if (!fileCache.has(path)) {
+    const { data, error } = await supabaseClient.storage.from('circulations').download(path);
+    if (error) throw new Error(error.message);
+    fileCache.set(path, data);
+  }
+  return fileCache.get(path);
+}
+
+function savedStampMm() {
+  const mm = Number(localStorage.getItem('circStampMm'));
+  return mm >= 6 && mm <= 40 ? mm : 12;
+}
+
+async function openViewer(id) {
+  const c = circulations.find(x => x.id === id);
+  if (!c) return;
+  closeViewer();
+  const current = viewer = { id, canStamp: isMyTurn(c), zoom: 0, pages: [], selected: -1, observer: null };
+  if (viewer.canStamp && !pendingMarks[id]) pendingMarks[id] = [];
+
+  const pagesEl = document.getElementById('viewer-pages');
+  document.getElementById('viewer-title').textContent = c.title;
+  document.getElementById('viewer-zoom').textContent = '100%';
+  document.getElementById('viewer-tools').style.display = viewer.canStamp ? '' : 'none';
+  document.getElementById('viewer-comment').value = '';
+  document.getElementById('stamp-size').value = savedStampMm();
+  document.getElementById('stamp-size-label').textContent = `${savedStampMm()}mm`;
+  document.getElementById('viewer').style.display = 'flex';
+  document.body.style.overflow = 'hidden';
+  updateViewerTools();
+
+  // 画面に近いページだけ描く
+  current.observer = new IntersectionObserver(entries => {
+    entries.filter(e => e.isIntersecting).forEach(e => {
+      const info = current.pages.find(p => p.el === e.target);
+      if (info) renderPage(info);
+    });
+  }, { root: pagesEl, rootMargin: '600px 0px' });
+
+  pagesEl.innerHTML = '<p class="viewer-msg">読み込んでいます…</p>';
+  let pdfjs;
+  try {
+    pdfjs = await loadPdfjs();
+  } catch (e) {
+    console.error(e);
+  }
+  if (viewer !== current) return;
+  pagesEl.innerHTML = '';
+
+  for (let f = 0; f < c.files.length; f++) {
+    const head = document.createElement('div');
+    head.className = 'viewer-file';
+    head.innerHTML = `<span>${esc(c.files[f].name)}</span><span class="circ-route-btn" onclick="openCircFile(${c.id}, ${f})">原本を開く</span>`;
+    pagesEl.appendChild(head);
+    const box = document.createElement('div');
+    pagesEl.appendChild(box);
+    try {
+      if (!pdfjs) throw new Error('表示の部品を読み込めませんでした');
+      const blob = await fetchCircFile(c.files[f].path);
+      const doc = await pdfjs.getDocument({
+        data: new Uint8Array(await blob.arrayBuffer()),
+        cMapUrl: `${PDFJS_BASE}/cmaps/`,
+        cMapPacked: true,
+        standardFontDataUrl: `${PDFJS_BASE}/standard_fonts/`,
+        isEvalSupported: false
+      }).promise;
+      for (let p = 1; p <= doc.numPages; p++) {
+        const page = await doc.getPage(p);
+        if (viewer !== current) return;
+        const base = page.getViewport({ scale: 1 });
+        const el = document.createElement('div');
+        el.className = 'viewer-page';
+        el.style.aspectRatio = `${base.width} / ${base.height}`;
+        const info = { el, page, f, p: p - 1, width: base.width, height: base.height, renderedWidth: 0 };
+        setPageWidth(info);
+        el.addEventListener('click', e => placeMark(info, e));
+        box.appendChild(el);
+        current.pages.push(info);
+        current.observer.observe(el);
+      }
+      drawMarks();
+    } catch (e) {
+      console.error(e);
+      if (viewer !== current) return;
+      box.innerHTML = '<p class="viewer-msg">このファイルは画面に表示できません(パスワード保護などの可能性があります)。「原本を開く」で確認してください。</p>';
     }
-    ctx.fillStyle = '#111111';
-    ctx.font = font(22);
-    const note = s.status === 'skipped' ? `${s.actor ? s.actor.name : ''}が飛ばしました` : (s.comment || '');
-    wrapText(ctx, note, cols[4] - cols[3] - 24, 2).forEach((l, i) => ctx.fillText(l, cols[3] + 12, y + 30 + i * 30));
-    ctx.fillStyle = '#6b7280';
-    ctx.fillText(jstDateTime(s.acted_at), cols[3] + 12, y + rowH - 24);
-    y += rowH;
-    line(cols[0], y, cols[4], y);
-  });
-  cols.forEach(x => line(x, 300, x, y));
+  }
+}
 
-  ctx.fillStyle = '#6b7280';
-  ctx.font = font(20);
-  ctx.fillText('この記録は、勤怠システムの回覧機能で作成した社内確認の記録です。', 70, PAGE_H - 60);
-  return canvas;
+function closeViewer() {
+  if (viewer && viewer.observer) viewer.observer.disconnect();
+  viewer = null;
+  document.getElementById('viewer-pages').innerHTML = '';
+  document.getElementById('viewer').style.display = 'none';
+  document.body.style.overflow = '';
+}
+
+function setPageWidth(info) {
+  info.el.style.width = `calc(min(100%, 900px) * ${ZOOM_STEPS[viewer.zoom]})`;
+}
+
+async function renderPage(info) {
+  const width = info.el.clientWidth;
+  if (!width || info.renderedWidth === width) return;
+  info.renderedWidth = width;
+  // 画像が大きすぎるとスマホで描けないので上限を設ける
+  const scale = Math.min(width * Math.min(window.devicePixelRatio || 1, 2) / info.width, Math.sqrt(8000000 / (info.width * info.height)));
+  const viewport = info.page.getViewport({ scale });
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(viewport.width);
+  canvas.height = Math.round(viewport.height);
+  try {
+    await info.page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+  } catch (e) {
+    console.error(e);
+    info.renderedWidth = 0;
+    return;
+  }
+  if (info.renderedWidth !== width) return;
+  const old = info.el.querySelector('canvas');
+  if (old) old.remove();
+  info.el.prepend(canvas);
+}
+
+function zoomViewer(diff) {
+  if (!viewer) return;
+  const next = Math.min(ZOOM_STEPS.length - 1, Math.max(0, viewer.zoom + diff));
+  if (next === viewer.zoom) return;
+  const pagesEl = document.getElementById('viewer-pages');
+  const ratio = ZOOM_STEPS[next] / ZOOM_STEPS[viewer.zoom];
+  const top = pagesEl.scrollTop;
+  viewer.zoom = next;
+  document.getElementById('viewer-zoom').textContent = `${ZOOM_STEPS[next] * 100}%`;
+  viewer.pages.forEach(setPageWidth);
+  pagesEl.scrollTop = top * ratio;
+  viewer.pages.forEach(info => { viewer.observer.unobserve(info.el); viewer.observer.observe(info.el); });
+}
+
+// ページ上のハンコを描き直す(確定した人の分と、自分の確定前の分)
+function drawMarks() {
+  if (!viewer) return;
+  const c = circulations.find(x => x.id === viewer.id);
+  viewer.pages.forEach(info => info.el.querySelectorAll('.viewer-mark').forEach(el => el.remove()));
+  const pageOf = m => viewer.pages.find(info => info.f === m.f && info.p === m.p);
+  const add = (info, m, name) => {
+    const img = document.createElement('img');
+    img.className = 'viewer-mark';
+    img.src = sealDataUrl(name);
+    img.alt = sealName(name);
+    img.draggable = false;
+    img.style.left = `${m.x * 100}%`;
+    img.style.top = `${m.y * 100}%`;
+    img.style.width = `${m.d / info.width * 100}%`;
+    info.el.appendChild(img);
+    return img;
+  };
+
+  c.steps.filter(s => s.status === 'done').forEach(s => {
+    (s.marks || []).forEach(m => {
+      const info = pageOf(m);
+      if (info) add(info, m, s.signer ? s.signer.name : '');
+    });
+  });
+
+  if (!viewer.canStamp) return;
+  pendingMarks[viewer.id].forEach((m, i) => {
+    const info = pageOf(m);
+    if (!info) return;
+    const img = add(info, m, employee.name);
+    img.classList.add('mine');
+    if (i === viewer.selected) img.classList.add('selected');
+    img.addEventListener('pointerdown', e => dragMark(e, img, info, i));
+  });
+}
+
+function ratioIn(info, e) {
+  const rect = info.el.getBoundingClientRect();
+  return { x: (e.clientX - rect.left) / rect.width, y: (e.clientY - rect.top) / rect.height };
+}
+
+const clamp01 = v => Math.round(Math.min(1, Math.max(0, v)) * 10000) / 10000;
+
+function placeMark(info, e) {
+  if (!viewer || !viewer.canStamp || e.target.classList.contains('mine')) return;
+  const marks = pendingMarks[viewer.id];
+  if (marks.length >= MAX_MARKS) { alert(`ハンコは${MAX_MARKS}個までです`); return; }
+  const at = ratioIn(info, e);
+  const mm = Number(document.getElementById('stamp-size').value);
+  marks.push({ f: info.f, p: info.p, x: clamp01(at.x), y: clamp01(at.y), d: Math.round(mm * PT_PER_MM * 10) / 10 });
+  viewer.selected = marks.length - 1;
+  drawMarks();
+  updateViewerTools();
+}
+
+function dragMark(e, img, info, index) {
+  e.preventDefault();
+  const m = pendingMarks[viewer.id][index];
+  viewer.selected = index;
+  document.querySelectorAll('.viewer-mark.selected').forEach(el => el.classList.remove('selected'));
+  img.classList.add('selected');
+  const mm = Math.round(m.d / PT_PER_MM);
+  document.getElementById('stamp-size').value = mm;
+  document.getElementById('stamp-size-label').textContent = `${mm}mm`;
+  updateViewerTools();
+
+  const start = ratioIn(info, e);
+  const offset = { x: m.x - start.x, y: m.y - start.y };
+  const move = ev => {
+    const at = ratioIn(info, ev);
+    m.x = clamp01(at.x + offset.x);
+    m.y = clamp01(at.y + offset.y);
+    img.style.left = `${m.x * 100}%`;
+    img.style.top = `${m.y * 100}%`;
+  };
+  const end = () => {
+    img.removeEventListener('pointermove', move);
+    img.removeEventListener('pointerup', end);
+    img.removeEventListener('pointercancel', end);
+  };
+  img.setPointerCapture(e.pointerId);
+  img.addEventListener('pointermove', move);
+  img.addEventListener('pointerup', end);
+  img.addEventListener('pointercancel', end);
+}
+
+function onStampSize() {
+  const mm = Number(document.getElementById('stamp-size').value);
+  document.getElementById('stamp-size-label').textContent = `${mm}mm`;
+  localStorage.setItem('circStampMm', mm);
+  if (!viewer || !viewer.canStamp) return;
+  const m = pendingMarks[viewer.id][viewer.selected];
+  if (m) {
+    m.d = Math.round(mm * PT_PER_MM * 10) / 10;
+    drawMarks();
+  }
+}
+
+function deleteSelectedMark() {
+  if (!viewer || viewer.selected < 0) return;
+  pendingMarks[viewer.id].splice(viewer.selected, 1);
+  viewer.selected = -1;
+  drawMarks();
+  updateViewerTools();
+}
+
+function updateViewerTools() {
+  if (!viewer || !viewer.canStamp) return;
+  const count = pendingMarks[viewer.id].length;
+  document.getElementById('stamp-delete').style.visibility = viewer.selected >= 0 ? 'visible' : 'hidden';
+  document.getElementById('viewer-confirm').textContent = `回覧済にする(ハンコ${count}個)`;
+}
+
+async function confirmStamp() {
+  if (!viewer || !viewer.canStamp) return;
+  const id = viewer.id;
+  const marks = pendingMarks[id];
+  const comment = document.getElementById('viewer-comment').value;
+  const message = marks.length
+    ? `ハンコ${marks.length}個を確定して、回覧済にします。確定後は変更できません。よろしいですか?`
+    : 'ハンコを置かずに、回覧済にします。よろしいですか?';
+  if (!confirm(message)) return;
+  if (!(await ensureSession())) return;
+  showLoadingOverlay();
+  const { error } = await supabaseClient.rpc('stamp_circulation', { p_id: id, p_comment: comment, p_marks: marks });
+  hideLoadingOverlay();
+  if (error) {
+    // 置いたハンコは残しておく
+    alert('エラー: ' + error.message);
+    return;
+  }
+  delete pendingMarks[id];
+  closeViewer();
+  closeDetail();
+  alert('回覧済にしました。');
+  loadCirculations();
+}
+
+/* ---- 押印済みPDF ---- */
+
+// 画面に表示されるページの範囲
+function visibleBox(page) {
+  const media = page.getMediaBox();
+  const crop = page.getCropBox();
+  const x = Math.max(media.x, crop.x);
+  const y = Math.max(media.y, crop.y);
+  return {
+    x,
+    y,
+    width: Math.min(media.x + media.width, crop.x + crop.width) - x,
+    height: Math.min(media.y + media.height, crop.y + crop.height) - y
+  };
+}
+
+// 画面上の位置(左上からの割合)を、ページの回転を考慮してPDFの座標にする
+function drawMarkOnPdf(page, image, m) {
+  const box = visibleBox(page);
+  const angle = ((page.getRotation().angle % 360) + 360) % 360;
+  let x = m.x * box.width;
+  let y = (1 - m.y) * box.height;
+  if (angle === 90) { x = m.y * box.width; y = m.x * box.height; }
+  if (angle === 180) { x = (1 - m.x) * box.width; y = m.y * box.height; }
+  if (angle === 270) { x = (1 - m.y) * box.width; y = (1 - m.x) * box.height; }
+  const rad = angle * Math.PI / 180;
+  const half = m.d / 2;
+  page.drawImage(image, {
+    x: box.x + x - half * (Math.cos(rad) - Math.sin(rad)),
+    y: box.y + y - half * (Math.sin(rad) + Math.cos(rad)),
+    width: m.d,
+    height: m.d,
+    rotate: PDFLib.degrees(angle)
+  });
+}
+
+async function buildStampedPdf(c) {
+  const out = await PDFLib.PDFDocument.create();
+  const images = new Map();
+  for (let f = 0; f < c.files.length; f++) {
+    const file = c.files[f];
+    let blob;
+    try {
+      blob = await fetchCircFile(file.path);
+    } catch (e) {
+      throw new Error(`${file.name} を取得できませんでした: ${e.message}`);
+    }
+    let src;
+    try {
+      src = await PDFLib.PDFDocument.load(await blob.arrayBuffer());
+    } catch (e) {
+      throw new Error(`${file.name} はハンコを重ねられないPDFです(パスワード保護などの可能性があります)。「原本を開く」から保存してください。`);
+    }
+    const pages = await out.copyPages(src, src.getPageIndices());
+    pages.forEach(page => out.addPage(page));
+    for (const s of c.steps.filter(s => s.status === 'done')) {
+      const name = s.signer ? s.signer.name : '';
+      for (const m of (s.marks || []).filter(m => m.f === f && m.p < pages.length)) {
+        if (!images.has(name)) images.set(name, await out.embedPng(sealDataUrl(name)));
+        drawMarkOnPdf(pages[m.p], images.get(name), m);
+      }
+    }
+  }
+  return out.save();
 }
 
 async function downloadStamped(id) {
@@ -479,25 +787,7 @@ async function downloadStamped(id) {
   if (!c) return;
   showLoadingOverlay();
   try {
-    const out = await PDFLib.PDFDocument.create();
-    for (const f of c.files) {
-      const { data, error } = await supabaseClient.storage.from('circulations').download(f.path);
-      if (error) throw new Error(`${f.name} を取得できませんでした: ${error.message}`);
-      let src;
-      try {
-        src = await PDFLib.PDFDocument.load(await data.arrayBuffer());
-      } catch (e) {
-        throw new Error(`${f.name} は結合できないPDFです(パスワード保護などの可能性があります)。添付ファイルを開いて保存してください。`);
-      }
-      (await out.copyPages(src, src.getPageIndices())).forEach(page => out.addPage(page));
-    }
-    const pageCount = Math.max(1, Math.ceil(c.steps.length / ROWS_PER_PAGE));
-    for (let p = 0; p < pageCount; p++) {
-      const canvas = drawRecordPage(c, c.steps.slice(p * ROWS_PER_PAGE, (p + 1) * ROWS_PER_PAGE), p + 1, pageCount);
-      const image = await out.embedPng(canvas.toDataURL('image/png'));
-      out.addPage([595.28, 841.89]).drawImage(image, { x: 0, y: 0, width: 595.28, height: 841.89 });
-    }
-    const url = URL.createObjectURL(new Blob([await out.save()], { type: 'application/pdf' }));
+    const url = URL.createObjectURL(new Blob([await buildStampedPdf(c)], { type: 'application/pdf' }));
     const a = document.createElement('a');
     a.href = url;
     a.download = `回覧_${c.title.replace(/[\\/:*?"<>|]/g, '_')}.pdf`;
