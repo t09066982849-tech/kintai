@@ -85,7 +85,7 @@ async function requireEmployee() {
   const adminLink = document.getElementById('nav-admin-link');
   if (adminLink) adminLink.style.display = emp.is_admin ? 'inline-block' : 'none';
 
-  // 回覧はテスト中のため、管理者と嶋木(1)・伊豆倉米郎(7)・松浦(22)にだけメニューを出す。全員に出す時はこの絞り込みを外す
+  // 回覧は試行中のため、管理者と嶋木(1)・伊豆倉米郎(7)・松浦(22)にだけメニューを出す。全員に出す時はこの絞り込みを外す
   const circLink = document.getElementById('nav-circ-link');
   if (circLink) circLink.style.display = (emp.is_admin || [1, 7, 22].includes(emp.id)) ? 'inline-block' : 'none';
 
