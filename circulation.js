@@ -303,8 +303,9 @@ async function createCirculation() {
       if (error) throw new Error(`添付ファイル(${files[i].name})のアップロードに失敗しました: ${error.message}`);
       uploaded.push({ path, name: files[i].name, size: files[i].size });
     }
-    const { error } = await supabaseClient.rpc('create_circulation', { p_title: title, p_note: note, p_files: uploaded, p_route: route });
+    const { data: newId, error } = await supabaseClient.rpc('create_circulation', { p_title: title, p_note: note, p_files: uploaded, p_route: route });
     if (error) throw new Error(error.message);
+    notifyCirculation(newId);
   } catch (e) {
     // 途中で失敗したら、アップロードしたファイルを残さない
     if (uploaded.length) await supabaseClient.storage.from('circulations').remove(uploaded.map(f => f.path));
@@ -395,13 +396,23 @@ async function openCircFile(id, index) {
   window.open(data.signedUrl, '_blank');
 }
 
-async function callCirculation(fn, params, doneMessage) {
+// 通知メールを送る(宛先はDB側の回覧の状態から決まる。失敗しても回覧は止めない)
+function notifyCirculation(id) {
+  supabaseClient.functions.invoke('notify-circulation', { body: { circulation_id: id } })
+    .then(({ error }) => { if (error) console.error('通知メールの送信に失敗しました', error); })
+    .catch(e => console.error('通知メールの送信に失敗しました', e));
+}
+
+async function callCirculation(fn, params, doneMessage, notify) {
   if (!(await ensureSession())) return;
   showLoadingOverlay();
   const { error } = await supabaseClient.rpc(fn, params);
   hideLoadingOverlay();
   if (error) alert('エラー: ' + error.message);
-  else if (doneMessage) alert(doneMessage);
+  else {
+    if (notify) notifyCirculation(params.p_id);
+    if (doneMessage) alert(doneMessage);
+  }
   closeDetail();
   loadCirculations();
 }
@@ -410,12 +421,12 @@ function returnCirculation(id) {
   const comment = document.getElementById('act-comment').value.trim();
   if (!comment) { alert('差し戻しの理由を、コメント欄に入力してください'); return; }
   if (!confirm('出した人に差し戻します。この回覧はここで終了します。よろしいですか?')) return;
-  callCirculation('return_circulation', { p_id: id, p_comment: comment }, '差し戻しました。');
+  callCirculation('return_circulation', { p_id: id, p_comment: comment }, '差し戻しました。', true);
 }
 
 function skipStep(id) {
   if (!confirm('今の順番の人を飛ばして、次の人に回します。よろしいですか?')) return;
-  callCirculation('skip_circulation_step', { p_id: id });
+  callCirculation('skip_circulation_step', { p_id: id }, null, true);
 }
 
 function cancelCirculation(id) {
@@ -802,6 +813,7 @@ async function confirmStamp() {
     alert('エラー: ' + error.message);
     return;
   }
+  notifyCirculation(id);
   delete pendingMarks[id];
   closeViewer();
   closeDetail();
