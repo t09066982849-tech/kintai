@@ -156,7 +156,14 @@ function pickNewFile(n) {
 
 // ファイル名を表示し、ファイルを選んでいる欄にだけ「外す」を出す
 function updateFileRow(n) {
-  const file = document.getElementById(`new-file-${n}`).files[0];
+  const input = document.getElementById(`new-file-${n}`);
+  let file = input.files[0];
+  // PDF以外は選んだ時点で知らせて、欄を空に戻す
+  if (file && file.type !== 'application/pdf') {
+    alert(`「${file.name}」はPDFではないため、添付できません`);
+    input.value = '';
+    file = null;
+  }
   document.getElementById(`file-name-${n}`).textContent = file ? file.name : '選択されていません';
   document.getElementById(`clear-file-${n}`).style.display = file ? '' : 'none';
 }
