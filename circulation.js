@@ -531,7 +531,7 @@ async function openViewer(id) {
   const c = circulations.find(x => x.id === id);
   if (!c) return;
   closeViewer();
-  const current = viewer = { id, canStamp: isMyTurn(c), zoom: 0, pages: [], selected: -1, observer: null, file: 0, docs: [], scroll: [] };
+  const current = viewer = { id, canStamp: isMyTurn(c), zoom: 0, pages: [], selected: -1, adminSel: null, observer: null, file: 0, docs: [], scroll: [] };
   if (viewer.canStamp && !pendingMarks[id]) pendingMarks[id] = [];
   if (!seenFiles[id]) seenFiles[id] = new Set();
   seenFiles[id].add(0);
@@ -551,6 +551,7 @@ async function openViewer(id) {
   document.getElementById('viewer').style.display = 'flex';
   document.body.style.overflow = 'hidden';
   updateViewerTools();
+  updateAdminTools();
 
   // 画面に近いページだけ描く
   current.observer = new IntersectionObserver(entries => {
@@ -698,9 +699,16 @@ function drawMarks() {
   };
 
   c.steps.filter(s => s.status === 'done').forEach(s => {
-    (s.marks || []).forEach(m => {
+    (s.marks || []).forEach((m, i) => {
       const info = pageOf(m);
-      if (info) add(info, m, s.signer ? s.signer.name : '');
+      if (!info) return;
+      const img = add(info, m, s.signer ? s.signer.name : '');
+      // 管理者は、確定済みのハンコを選んで消せる
+      if (employee.is_admin) {
+        img.classList.add('admin');
+        if (viewer.adminSel && viewer.adminSel.stepId === s.id && viewer.adminSel.index === i) img.classList.add('selected');
+        img.addEventListener('click', e => { e.stopPropagation(); selectAdminMark(s.id, i); });
+      }
     });
   });
 
@@ -723,7 +731,7 @@ function ratioIn(info, e) {
 const clamp01 = v => Math.round(Math.min(1, Math.max(0, v)) * 10000) / 10000;
 
 function placeMark(info, e) {
-  if (!viewer || !viewer.canStamp || e.target.classList.contains('mine')) return;
+  if (!viewer || !viewer.canStamp || e.target.classList.contains('mine') || e.target.classList.contains('admin')) return;
   const marks = pendingMarks[viewer.id];
   if (marks.length >= MAX_MARKS) { alert(`ハンコは${MAX_MARKS}個までです`); return; }
   const at = ratioIn(info, e);
@@ -790,6 +798,58 @@ function updateViewerTools() {
   const count = pendingMarks[viewer.id].length;
   document.getElementById('stamp-delete').style.visibility = viewer.selected >= 0 ? 'visible' : 'hidden';
   document.getElementById('viewer-confirm').textContent = `回覧済にする(ハンコ${count}個)`;
+}
+
+/* ---- 管理者:確定済みのハンコを消す ---- */
+
+function adminSelectedMark() {
+  if (!viewer || !viewer.adminSel) return null;
+  const c = circulations.find(x => x.id === viewer.id);
+  const step = c && c.steps.find(s => s.id === viewer.adminSel.stepId);
+  const mark = step && (step.marks || [])[viewer.adminSel.index];
+  return mark ? { step, mark } : null;
+}
+
+function selectAdminMark(stepId, index) {
+  if (!viewer) return;
+  const same = viewer.adminSel && viewer.adminSel.stepId === stepId && viewer.adminSel.index === index;
+  viewer.adminSel = same ? null : { stepId, index };
+  drawMarks();
+  updateAdminTools();
+}
+
+function updateAdminTools() {
+  const bar = document.getElementById('viewer-admin');
+  const c = viewer && circulations.find(x => x.id === viewer.id);
+  const hasMarks = !!c && c.steps.some(s => s.status === 'done' && (s.marks || []).length);
+  bar.style.display = employee.is_admin && hasMarks ? '' : 'none';
+  const sel = adminSelectedMark();
+  document.getElementById('admin-mark-delete').style.display = sel ? '' : 'none';
+  document.getElementById('admin-mark-hint').textContent = sel
+    ? `${sealName(sel.step.signer ? sel.step.signer.name : '')}さんのハンコを選んでいます`
+    : '(管理者)押印済みのハンコをタップすると、選んで消せます';
+}
+
+async function deleteAdminMark() {
+  const sel = adminSelectedMark();
+  if (!sel) return;
+  const name = sealName(sel.step.signer ? sel.step.signer.name : '');
+  if (!confirm(`${name}さんのハンコを1つ消します。回覧済(承認)はそのまま残ります。よろしいですか?`)) return;
+  if (!(await ensureSession())) return;
+  showLoadingOverlay();
+  const { error } = await supabaseClient.rpc('admin_delete_mark', { p_step_id: sel.step.id, p_index: viewer.adminSel.index, p_mark: sel.mark });
+  if (error) {
+    hideLoadingOverlay();
+    alert('エラー: ' + error.message);
+    return;
+  }
+  await loadCirculations();
+  hideLoadingOverlay();
+  if (viewer) {
+    viewer.adminSel = null;
+    drawMarks();
+    updateAdminTools();
+  }
 }
 
 async function confirmStamp() {
