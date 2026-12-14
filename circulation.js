@@ -371,7 +371,9 @@ function openDetail(id) {
   if (c.status === 'completed') {
     actions += c.files.map((f, i) => `<button onclick="downloadStamped(${c.id}, ${i})">押印済みPDFをダウンロード${c.files.length > 1 ? `:${esc(f.name)}` : ''}</button>`).join('');
   }
+  // 削除できるのは、管理者か、回覧が終わった書類を出した人
   if (employee.is_admin) actions += `<button style="background:#dc2626" onclick="deleteCirculation(${c.id})">削除(管理者)</button>`;
+  else if (c.created_by === employee.id && c.status !== 'circulating') actions += `<button style="background:#dc2626" onclick="deleteCirculation(${c.id})">この回覧を削除する</button>`;
 
   document.getElementById('circ-detail').innerHTML = `
     <h3>${esc(c.title)}</h3>
@@ -436,7 +438,9 @@ function cancelCirculation(id) {
 
 async function deleteCirculation(id) {
   const c = circulations.find(x => x.id === id);
-  if (!c || !confirm(`「${c.title}」を削除します。添付ファイルも消え、元に戻せません。よろしいですか?`)) return;
+  if (!c) return;
+  const warning = c.status === 'completed' ? '押印済みPDFはダウンロードしましたか?\n' : '';
+  if (!confirm(`「${c.title}」を削除します。\n${warning}添付ファイルも消え、ほかの人も見られなくなり、元に戻せません。よろしいですか?`)) return;
   if (!(await ensureSession())) return;
   showLoadingOverlay();
   const { error } = await supabaseClient.rpc('delete_circulation', { p_id: id });
