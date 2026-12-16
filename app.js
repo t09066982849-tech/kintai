@@ -525,6 +525,12 @@ function openModal(recordId) {
     ? '退勤時刻'
     : '退勤時刻(まだ退勤前なら空欄でも申請できます)';
 
+  // 退勤が打刻されていない記録には、退勤は退勤の欄に入れるよう案内を出す
+  document.getElementById('modal-no-out-note').style.display = modalRecord.clock_out ? 'none' : '';
+  if (!modalRecord.clock_out && modalRecord.date < getJSTDateStr()) {
+    document.getElementById('req-clock-out-label').textContent = '退勤時刻(必須)';
+  }
+
   const modalBg = document.getElementById('modal-bg');
   modalBg.dataset.originalIn = originalIn;
   modalBg.dataset.originalOut = originalOut;
@@ -543,14 +549,17 @@ async function submitCorrection() {
   const outVal = document.getElementById('req-clock-out').value;
   const siteId = document.getElementById('req-site-select').value;
 
-  const isOngoing = !modalRecord.clock_out; // まだ退勤していない(出勤中)日か
+  // 退勤を空欄にできるのは、今日の分で、まだ退勤していない記録だけ(過去の日は退勤が必要)
+  const isOngoing = !modalRecord.clock_out && modalRecord.date >= getJSTDateStr();
 
   if (!inVal) {
     alert('出勤時刻を入力してください');
     return;
   }
   if (!isOngoing && !outVal) {
-    alert('出勤時刻・退勤時刻の両方を入力してください');
+    alert(modalRecord.clock_out
+      ? '出勤時刻・退勤時刻の両方を入力してください'
+      : '退勤時刻を入力してください。退勤の打刻が無い場合は、「退勤時刻」の欄に入れてください。');
     return;
   }
   // まだ来ていない時刻(未来)では申請できない
@@ -562,6 +571,12 @@ async function submitCorrection() {
   if (outVal && outVal <= inVal) {
     alert('退勤時刻は、出勤時刻より後の時刻を入力してください。');
     return;
+  }
+
+  // 退勤が無い記録で、出勤時刻を打刻と違う時刻に変えるときは確認する(退勤を出勤欄に入れてしまう間違いの防止)
+  const originalIn = document.getElementById('modal-bg').dataset.originalIn;
+  if (!modalRecord.clock_out && originalIn && inVal !== originalIn) {
+    if (!confirm(`出勤時刻を ${originalIn} から ${inVal} に変更する申請です。\n退勤時刻を追加したい場合は、出勤ではなく「退勤時刻」の欄に入れてください。\nこのまま申請しますか?`)) return;
   }
 
   const requestedIn = inVal ? `${modalRecord.date}T${inVal}:00+09:00` : null;
