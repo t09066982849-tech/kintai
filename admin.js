@@ -21,6 +21,8 @@ const EXCLUDED_EXECUTIVE_IDS = [6, 7, 8, 9, 10];
 // テスト用アカウント(id 33)。集計・Excel出力・打刻状況・打刻エラー一覧から外す(DBには残す)
 const TEST_EMPLOYEE_IDS = [33];
 const EXCLUDED_FROM_REPORT_IDS = [...EXCLUDED_EXECUTIVE_IDS, ...TEST_EMPLOYEE_IDS];
+// 伊豆倉の従業員ではない人(協力会社など。回覧だけ使う)は、勤怠・有給・Excelの対象外(employees.is_izukura = false)
+const isIzukuraEmployee = e => e.is_izukura !== false;
 
 async function init() {
   employee = await requireEmployee();
@@ -59,12 +61,12 @@ async function loadTodayStatus() {
 
   const { data: rawEmployees, error: empError } = await supabaseClient
     .from('employees')
-    .select('id, name, department, department_label')
+    .select('id, name, department, department_label, is_izukura')
     .eq('is_admin', false)
     .eq('is_active', true)
     .order('name');
   if (empError) { console.error(empError); return; }
-  const allEmployees = (rawEmployees || []).filter(e => !EXCLUDED_FROM_REPORT_IDS.includes(e.id));
+  const allEmployees = (rawEmployees || []).filter(e => !EXCLUDED_FROM_REPORT_IDS.includes(e.id) && isIzukuraEmployee(e));
 
   const { data: records, error } = await supabaseClient
     .from('time_records')
@@ -318,11 +320,11 @@ async function computePunchErrors(year, month) {
 
   const { data: empData, error: empError } = await supabaseClient
     .from('employees')
-    .select('id, name, department, hire_date')
+    .select('id, name, department, hire_date, is_izukura')
     .eq('is_admin', false)
     .eq('is_active', true);
   if (empError) { console.error(empError); return []; }
-  const targetEmployees = (empData || []).filter(e => !PUNCH_CHECK_EXCLUDED_IDS.includes(e.id));
+  const targetEmployees = (empData || []).filter(e => !PUNCH_CHECK_EXCLUDED_IDS.includes(e.id) && isIzukuraEmployee(e));
   const ids = targetEmployees.map(e => e.id);
 
   const results = await Promise.all([
@@ -736,10 +738,10 @@ async function exportExcel() {
 
   const { data: rawEmployees, error: empError } = await supabaseClient
     .from('employees')
-    .select('id, name, department, department_label')
+    .select('id, name, department, department_label, is_izukura')
     .eq('is_admin', false)
     .order('name');
-  const allEmployees = (rawEmployees || []).filter(e => !EXCLUDED_FROM_REPORT_IDS.includes(e.id));
+  const allEmployees = (rawEmployees || []).filter(e => !EXCLUDED_FROM_REPORT_IDS.includes(e.id) && isIzukuraEmployee(e));
 
   if (empError) { alert('エラー: ' + empError.message); return; }
 
@@ -1045,7 +1047,7 @@ function composeAnnualData({ startYear, months, tableRows, employees, records, l
   // 表に無い従業員(新入社員など)は、丸谷の欄の上に足す
   const listed = new Set(templateRows.map(r => r.employee_id).filter(id => id != null));
   const newRows = employees
-    .filter(e => !listed.has(e.id) && !e.is_admin && !EXCLUDED_FROM_REPORT_IDS.includes(e.id) && (e.is_active || hasRecord.has(e.id)))
+    .filter(e => !listed.has(e.id) && !e.is_admin && !EXCLUDED_FROM_REPORT_IDS.includes(e.id) && isIzukuraEmployee(e) && (e.is_active || hasRecord.has(e.id)))
     .filter(e => !e.hire_date || (e.hire_date <= rangeEnd && e.hire_date.slice(0, 7) <= untilYm))
     .map(e => ({ name: e.name, employee_id: e.id, overtime_hours: {}, leave_days: {}, granted_days: null }));
   const buildList = orderKey => {
@@ -1232,7 +1234,7 @@ async function exportAnnualSummary() {
 
   const { data: employees, error: empError } = await supabaseClient
     .from('employees')
-    .select('id, name, hire_date, is_admin, is_active')
+    .select('id, name, hire_date, is_admin, is_active, is_izukura')
     .order('id');
   if (empError) { alert('エラー: ' + empError.message); return; }
 
@@ -1552,7 +1554,7 @@ const deptLabel = { civil: '土木部', accounting: '経理部' };
 async function loadEmployees() {
   const { data: employees, error } = await supabaseClient
     .from('employees')
-    .select('id, name, department, department_label, is_active, paid_leave_balance')
+    .select('id, name, department, department_label, is_active, paid_leave_balance, is_izukura')
     .eq('is_admin', false)
     .order('name');
 
@@ -1562,8 +1564,8 @@ async function loadEmployees() {
   tbody.innerHTML = employees.map(e => `
     <tr>
       <td><button class="small" onclick="showLeaveHistory(${e.id}, '${e.name.replace(/'/g, "\\'")}')">${e.name}</button></td>
-      <td>${e.department_label || deptLabel[e.department] || e.department || '-'}</td>
-      <td style="color:#dc2626">${e.paid_leave_balance != null ? e.paid_leave_balance : '-'}</td>
+      <td>${e.is_izukura === false ? '伊豆倉以外(回覧のみ)' : (e.department_label || deptLabel[e.department] || e.department || '-')}</td>
+      <td style="color:#dc2626">${e.is_izukura === false ? '-' : (e.paid_leave_balance != null ? e.paid_leave_balance : '-')}</td>
       <td>${e.is_active ? '<span class="status-approved">有効</span>' : '<span class="status-rejected">無効</span>'}</td>
       <td>
         ${e.is_active

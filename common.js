@@ -78,9 +78,19 @@ async function requireEmployee() {
     return null;
   }
 
+  // 伊豆倉の従業員ではない人(協力会社など)は、回覧だけを使う。ほかの画面を開いても回覧に移す
+  const circOnly = emp.is_izukura === false;
+  if (circOnly && !location.pathname.endsWith('circulation.html')) {
+    location.replace('circulation.html');
+    return null;
+  }
+
   document.getElementById('login-box').style.display = 'none';
   document.getElementById('main-box').style.display = 'block';
   document.getElementById('welcome').textContent = emp.name + ' さん';
+  if (circOnly) {
+    document.querySelectorAll('.nav-link').forEach(a => { if (a.getAttribute('href') !== 'circulation.html') a.style.display = 'none'; });
+  }
 
   const adminLink = document.getElementById('nav-admin-link');
   if (adminLink) adminLink.style.display = emp.is_admin ? 'inline-block' : 'none';
