@@ -1512,11 +1512,13 @@ async function createEmployee() {
   const password = document.getElementById('new-emp-password').value;
   const hireDate = document.getElementById('new-emp-hire-date').value;
   const departmentSelect = document.getElementById('new-emp-department').value;
+  const isIzukura = document.getElementById('new-emp-izukura').checked;
   const msg = document.getElementById('create-emp-message');
 
-  if (!name || !email || !password || !hireDate) {
+  // 伊豆倉の従業員ではない人(協力会社など)は、入社日なしで登録できる
+  if (!name || !email || !password || (isIzukura && !hireDate)) {
     msg.style.color = 'red';
-    msg.textContent = '氏名・メールアドレス・パスワード・入社日は必須です';
+    msg.textContent = isIzukura ? '氏名・メールアドレス・パスワード・入社日は必須です' : '氏名・メールアドレス・パスワードは必須です';
     return;
   }
 
@@ -1530,7 +1532,7 @@ async function createEmployee() {
   const { data: { session } } = await supabaseClient.auth.getSession();
 
   const { data, error } = await supabaseClient.functions.invoke('create-employee', {
-    body: { name, email, password, department, department_label: departmentLabel, hire_date: hireDate },
+    body: { name, email, password, department, department_label: departmentLabel, hire_date: hireDate || null, is_izukura: isIzukura },
     headers: { Authorization: `Bearer ${session.access_token}` }
   });
 
@@ -1546,7 +1548,14 @@ async function createEmployee() {
   document.getElementById('new-emp-email').value = '';
   document.getElementById('new-emp-password').value = '';
   document.getElementById('new-emp-hire-date').value = '';
+  document.getElementById('new-emp-izukura').checked = true;
+  onIzukuraChange();
   loadEmployees();
+}
+
+// 「伊豆倉の従業員」のチェックを外したときの説明を出し入れする
+function onIzukuraChange() {
+  document.getElementById('new-emp-izukura-note').style.display = document.getElementById('new-emp-izukura').checked ? 'none' : '';
 }
 
 const deptLabel = { civil: '土木部', accounting: '経理部' };

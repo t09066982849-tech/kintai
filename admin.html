@@ -119,6 +119,8 @@
     <input id="new-emp-email" type="email" placeholder="例:yamada@izukura.co.jp">
     <label>初期パスワード</label>
     <input id="new-emp-password" type="text" placeholder="本人に伝えるパスワード">
+    <label style="display:flex;align-items:center;gap:6px;font-weight:bold"><input type="checkbox" id="new-emp-izukura" checked style="width:auto;margin:0" onchange="onIzukuraChange()">伊豆倉の従業員(協力会社などの場合は、チェックを外す)</label>
+    <p id="new-emp-izukura-note" style="display:none;color:#b45309;font-size:13px;margin:4px 0">勤怠・有給・Excelの対象外で、回覧だけを使う人として登録されます。入社日は空でも登録できます。</p>
     <label>入社日</label>
     <input id="new-emp-hire-date" type="date">
     <label>部署</label>
