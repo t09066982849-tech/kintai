@@ -91,6 +91,24 @@ function renderCalendar() {
   cal.innerHTML = html;
 }
 
+// 1日に表示する予定の段数。超えた分は「+○件」にまとめる
+const MAX_SLOTS = 4;
+
+// 並び順:日をまたぐ予定 → 終日の予定 → 時刻指定あり
+function eventPriority(item) {
+  const isMultiDay = item.end_date && item.end_date !== item.date;
+  if (isMultiDay) return 0;
+  if (!item.start_time) return 1;
+  return 2;
+}
+
+function eventLabel(item) {
+  const name = item.employees ? item.employees.name : '';
+  const memberCount = item.schedule_members ? item.schedule_members.length : 0;
+  const memberSuffix = memberCount > 0 ? ` +${memberCount}` : '';
+  return `${name}: ${item.title || typeLabel[item.type]}${memberSuffix}`;
+}
+
 function renderWeek(week) {
   const weekDates = week.filter(d => d);
   if (weekDates.length === 0) return '';
@@ -101,13 +119,6 @@ function renderWeek(week) {
     const itemEnd = i.end_date || i.date;
     return itemEnd >= weekStart && i.date <= weekEnd;
   });
-
-  function priority(item) {
-    const isMultiDay = item.end_date && item.end_date !== item.date;
-    if (isMultiDay) return 0;      // 日をまたぐ予定
-    if (!item.start_time) return 1; // 終日の予定
-    return 2;                       // 時刻指定あり
-  }
 
   const bars = weekEvents.map(i => {
     const itemEnd = i.end_date || i.date;
@@ -123,7 +134,7 @@ function renderWeek(week) {
       continuesToNext: itemEnd > weekEnd
     };
   }).sort((a, b) => {
-    const pa = priority(a.item), pb = priority(b.item);
+    const pa = eventPriority(a.item), pb = eventPriority(b.item);
     if (pa !== pb) return pa - pb;
     if (pa === 2) {
       return (a.item.start_time || '').localeCompare(b.item.start_time || '');
@@ -131,16 +142,21 @@ function renderWeek(week) {
     return a.colStart - b.colStart || (b.colEnd - b.colStart) - (a.colEnd - a.colStart);
   });
 
-  const slotEnds = [];
+  // 同じ段で日が重ならなければ、上の段から詰める
+  const slots = [];
   bars.forEach(bar => {
-    let slot = slotEnds.findIndex(end => end < bar.colStart);
-    if (slot === -1) { slot = slotEnds.length; slotEnds.push(bar.colEnd); }
-    else { slotEnds[slot] = bar.colEnd; }
+    let slot = slots.findIndex(used => used.every(u => bar.colEnd < u.colStart || bar.colStart > u.colEnd));
+    if (slot === -1) { slot = slots.length; slots.push([]); }
+    slots[slot].push(bar);
     bar.slot = slot;
   });
-  const slotCount = Math.max(3, slotEnds.length);
+  const slotCount = Math.max(3, Math.min(slots.length, MAX_SLOTS));
 
-  let html = `<div class="cal-week" style="grid-template-rows: 18px repeat(${slotCount}, 18px);">`;
+  // 段数を超えて隠れる予定の数を、曜日ごとに数える
+  const hiddenCounts = week.map((d, col) => bars.filter(b => b.slot >= MAX_SLOTS && b.colStart <= col && col <= b.colEnd).length);
+  const moreRow = hiddenCounts.some(n => n > 0) ? ' 18px' : '';
+
+  let html = `<div class="cal-week" style="grid-template-rows: 18px repeat(${slotCount}, 18px)${moreRow};">`;
 
   week.forEach((dateStr, col) => {
     if (!dateStr) {
@@ -156,10 +172,7 @@ function renderWeek(week) {
     </div>`;
   });
 
-  bars.forEach(bar => {
-    const label = bar.item.employees ? bar.item.employees.name : '';
-    const memberCount = bar.item.schedule_members ? bar.item.schedule_members.length : 0;
-    const memberSuffix = memberCount > 0 ? ` +${memberCount}` : '';
+  bars.filter(bar => bar.slot < MAX_SLOTS).forEach(bar => {
     const timeSuffix = bar.item.start_time ? `<span class="cal-event-time">${bar.item.start_time.slice(0,5)}〜</span>` : '';
     const cls = [
       'cal-event-bar',
@@ -167,7 +180,12 @@ function renderWeek(week) {
       bar.continuesFromPrev ? 'cal-bar-noleft' : '',
       bar.continuesToNext ? 'cal-bar-noright' : ''
     ].join(' ');
-    html += `<div class="${cls}" style="grid-column:${bar.colStart+1} / ${bar.colEnd+2}; grid-row:${bar.slot+2};" onclick="openEventView(event, ${bar.item.id})" title="${bar.item.title || ''}"><span class="cal-event-label">${label}: ${bar.item.title || typeLabel[bar.item.type]}${memberSuffix}</span>${timeSuffix}</div>`;
+    html += `<div class="${cls}" style="grid-column:${bar.colStart+1} / ${bar.colEnd+2}; grid-row:${bar.slot+2};" onclick="openEventView(event, ${bar.item.id})" title="${bar.item.title || ''}"><span class="cal-event-label">${eventLabel(bar.item)}</span>${timeSuffix}</div>`;
+  });
+
+  hiddenCounts.forEach((count, col) => {
+    if (count === 0) return;
+    html += `<div class="cal-more" style="grid-column:${col+1}; grid-row:${MAX_SLOTS+2};" onclick="openDayList(event, '${week[col]}')">+${count}件</div>`;
   });
 
   html += '</div>';
@@ -196,7 +214,37 @@ function getSelectedMemberIds() {
   return Array.from(checkboxes).map(cb => Number(cb.value));
 }
 
+// その日の予定を全部並べた一覧を開く
+function openDayList(evt, dateStr) {
+  evt.stopPropagation();
+  const dayItems = scheduleItems
+    .filter(i => i.date <= dateStr && (i.end_date || i.date) >= dateStr)
+    .sort((a, b) => eventPriority(a) - eventPriority(b)
+      || (a.start_time || '').localeCompare(b.start_time || '')
+      || a.date.localeCompare(b.date));
+
+  const list = document.getElementById('day-list-items');
+  list.innerHTML = '';
+  dayItems.forEach(item => {
+    const row = document.createElement('div');
+    row.className = `day-list-item cal-type-${item.type}`;
+    const time = item.start_time ? `${item.start_time.slice(0,5)}〜 ` : '';
+    row.textContent = time + eventLabel(item);
+    row.onclick = e => openEventView(e, item.id);
+    list.appendChild(row);
+  });
+
+  document.getElementById('modal-title').textContent = '予定一覧';
+  document.getElementById('modal-date-label').textContent = `${dateStr}(${dayItems.length}件)`;
+  document.getElementById('event-view').style.display = 'none';
+  document.getElementById('event-form').style.display = 'none';
+  document.getElementById('day-list').style.display = 'block';
+  document.getElementById('day-list-add').onclick = () => openAddModal(dateStr);
+  document.getElementById('modal-bg').style.display = 'flex';
+}
+
 function openAddModal(dateStr) {
+  document.getElementById('day-list').style.display = 'none';
   selectedDate = dateStr;
   selectedEvent = null;
   document.getElementById('modal-title').textContent = '予定を追加';
@@ -221,6 +269,7 @@ function openEventView(evt, id) {
   if (!item) return;
   selectedEvent = item;
   selectedDate = item.date;
+  document.getElementById('day-list').style.display = 'none';
 
   document.getElementById('modal-title').textContent = '予定の詳細';
   document.getElementById('modal-date-label').textContent = item.date;

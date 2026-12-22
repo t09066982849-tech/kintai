@@ -160,6 +160,11 @@ summary { cursor: pointer; font-size: 1.17em; font-weight: bold; }
   white-space: nowrap;
 }
 .cal-event-bar:hover { filter: brightness(0.95); }
+/* 段数を超えた予定の「+○件」と、押すと開く一覧 */
+.cal-more { font-size: 11px; color: #2563eb; font-weight: bold; text-align: center; cursor: pointer; white-space: nowrap; }
+.cal-more:hover { text-decoration: underline; }
+.day-list-items { max-height: 50vh; overflow-y: auto; margin-bottom: 8px; }
+.day-list-item { border-radius: 4px; padding: 6px 8px; margin-bottom: 4px; font-size: 14px; cursor: pointer; background: #dbeafe; color: #1e40af; }
 .cal-event-bar.cal-bar-noleft { border-top-left-radius: 0; border-bottom-left-radius: 0; margin-left: -2px; }
 .cal-event-bar.cal-bar-noright { border-top-right-radius: 0; border-bottom-right-radius: 0; margin-right: -2px; }
 .cal-type-paid_leave { background: #fef3c7; color: #92400e; }
