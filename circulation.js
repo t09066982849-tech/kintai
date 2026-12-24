@@ -121,6 +121,17 @@ async function loadCirculations() {
   document.getElementById('finished-list').innerHTML = cardsHtml(finished.slice(0, 50), '終了した回覧はありません');
 }
 
+// ハンコを持つ人の一覧(出した人+回覧済の人)。出した人はルートの外でもハンコを持てるので、idを'creator'として同じ形で扱う
+function sealSteps(c) {
+  const creator = { id: 'creator', employee_id: c.created_by, status: 'done', signer: c.creator, marks: c.creator_marks || [], proxy_log: c.creator_proxy_log || [] };
+  return [creator, ...c.steps.filter(s => s.status === 'done')];
+}
+
+// 代理で押した記録
+function proxyLogHtml(log) {
+  return (log || []).map(l => `<div class="circ-card-meta">(ハンコ${Number(l.count)}個は${esc(l.by_name)}が${jstDateTime(l.at)}に代理で押印)</div>`).join('');
+}
+
 function currentStep(c) {
   return c.steps.find(s => s.status === 'current');
 }
@@ -361,8 +372,7 @@ function openDetail(id) {
   const rows = c.steps.map(s => {
     const skippedBy = s.status === 'skipped' && s.actor ? `<div class="circ-card-meta">${esc(s.actor.name)}が飛ばしました(${jstDateTime(s.acted_at)})</div>` : '';
     const when = (s.status === 'done' || s.status === 'returned') ? `<div class="circ-card-meta">${jstDateTime(s.acted_at)}</div>` : '';
-    const proxied = (s.proxy_log || []).map(l => `<div class="circ-card-meta">(ハンコ${Number(l.count)}個は${esc(l.by_name)}が${jstDateTime(l.at)}に代理で押印)</div>`).join('');
-    return `<tr><td>${s.step_order}</td><td>${esc(s.signer ? s.signer.name : '')}</td><td>${stampHtml(s)}</td><td style="text-align:left">${esc(s.comment || '')}${when}${skippedBy}${proxied}</td></tr>`;
+    return `<tr><td>${s.step_order}</td><td>${esc(s.signer ? s.signer.name : '')}</td><td>${stampHtml(s)}</td><td style="text-align:left">${esc(s.comment || '')}${when}${skippedBy}${proxyLogHtml(s.proxy_log)}</td></tr>`;
   }).join('');
 
   let actions = '';
@@ -388,6 +398,7 @@ function openDetail(id) {
   document.getElementById('circ-detail').innerHTML = `
     <h3>${esc(c.title)}</h3>
     <p class="circ-card-meta">${circStatusLabel[c.status]} ・ 出した人:${esc(c.creator ? c.creator.name : '')} ・ ${jstDateTime(c.created_at)}</p>
+    ${c.creator_proxy_log && c.creator_proxy_log.length ? `<div class="circ-card-meta">出した人のハンコ:</div>${proxyLogHtml(c.creator_proxy_log)}` : ''}
     ${c.note ? `<p style="white-space:pre-wrap">${esc(c.note)}</p>` : ''}
     ${fileNames}
     <button onclick="openViewer(${c.id})">${mine ? '書類を開いて押印する' : '書類を見る'}</button>
@@ -702,7 +713,7 @@ function activeMarks() {
 
 function proxyStep() {
   const c = viewer && viewer.proxyStepId && circulations.find(x => x.id === viewer.id);
-  return (c && c.steps.find(s => s.id === viewer.proxyStepId)) || null;
+  return (c && sealSteps(c).find(s => s.id === viewer.proxyStepId)) || null;
 }
 
 // ページ上のハンコを描き直す(確定した人の分と、確定前の分)
@@ -724,7 +735,7 @@ function drawMarks() {
     return img;
   };
 
-  c.steps.filter(s => s.status === 'done').forEach(s => {
+  sealSteps(c).forEach(s => {
     (s.marks || []).forEach((m, i) => {
       const info = pageOf(m);
       if (!info) return;
@@ -836,18 +847,19 @@ function updateViewerTools() {
 
 /* ---- 管理者:回覧済の人のハンコを代理で押す ---- */
 
-// 選べるのは、回覧済の人だけ。管理者自身の番のとき、差し戻し・取り下げの回覧では出さない
+// 選べるのは、出した人と回覧済の人だけ(出した人がルートで回覧済なら、ルートの方だけ出す)。管理者自身の番のとき、差し戻し・取り下げの回覧では出さない
 function fillProxySelect(c) {
   const steps = employee.is_admin && !viewer.canStamp && ['circulating', 'completed'].includes(c.status)
-    ? c.steps.filter(s => s.status === 'done') : [];
+    ? sealSteps(c).filter((s, i, all) => s.id !== 'creator' || !all.some(o => o.id !== 'creator' && o.employee_id === s.employee_id)) : [];
   document.getElementById('proxy-row').style.display = steps.length ? '' : 'none';
   document.getElementById('proxy-step').innerHTML = '<option value="">選んでください</option>' + steps.map(s =>
-    `<option value="${s.id}">${esc(s.signer ? s.signer.name : '')}(今のハンコ${(s.marks || []).length}個)</option>`).join('');
+    `<option value="${s.id}">${esc(s.signer ? s.signer.name : '')}${s.id === 'creator' ? '(出した人)' : ''}(今のハンコ${(s.marks || []).length}個)</option>`).join('');
 }
 
 function onProxyStep() {
   if (!viewer) return;
-  viewer.proxyStepId = Number(document.getElementById('proxy-step').value) || null;
+  const value = document.getElementById('proxy-step').value;
+  viewer.proxyStepId = value === 'creator' ? value : Number(value) || null;
   if (!viewer.proxyStepId) viewer.proxyMarks = [];
   viewer.selected = -1;
   drawMarks();
@@ -865,7 +877,9 @@ async function confirmProxyStamp() {
   if (!confirm(`${step.signer ? step.signer.name : ''}さんのハンコ${marks.length}個を、代理で押します。代理で押した記録が残ります。よろしいですか?${note}`)) return;
   if (!(await ensureSession())) return;
   showLoadingOverlay();
-  const { error } = await supabaseClient.rpc('admin_add_marks', { p_step_id: step.id, p_marks: marks });
+  const { error } = step.id === 'creator'
+    ? await supabaseClient.rpc('admin_add_creator_marks', { p_id: c.id, p_marks: marks })
+    : await supabaseClient.rpc('admin_add_marks', { p_step_id: step.id, p_marks: marks });
   if (error) {
     // 置いたハンコは残しておく
     hideLoadingOverlay();
@@ -892,7 +906,7 @@ async function confirmProxyStamp() {
 function adminSelectedMark() {
   if (!viewer || !viewer.adminSel) return null;
   const c = circulations.find(x => x.id === viewer.id);
-  const step = c && c.steps.find(s => s.id === viewer.adminSel.stepId);
+  const step = c && sealSteps(c).find(s => s.id === viewer.adminSel.stepId);
   const mark = step && (step.marks || [])[viewer.adminSel.index];
   return mark ? { step, mark } : null;
 }
@@ -908,7 +922,7 @@ function selectAdminMark(stepId, index) {
 function updateAdminTools() {
   const bar = document.getElementById('viewer-admin');
   const c = viewer && circulations.find(x => x.id === viewer.id);
-  const hasMarks = !!c && c.steps.some(s => s.status === 'done' && (s.marks || []).length);
+  const hasMarks = !!c && sealSteps(c).some(s => (s.marks || []).length);
   const canProxy = document.getElementById('proxy-row').style.display !== 'none';
   bar.style.display = employee.is_admin && (hasMarks || canProxy) ? '' : 'none';
   document.getElementById('admin-mark-row').style.display = hasMarks ? '' : 'none';
@@ -923,10 +937,14 @@ async function deleteAdminMark() {
   const sel = adminSelectedMark();
   if (!sel) return;
   const name = sealName(sel.step.signer ? sel.step.signer.name : '');
-  if (!confirm(`${name}さんのハンコを1つ消します。回覧済(承認)はそのまま残ります。よろしいですか?`)) return;
+  const isCreator = sel.step.id === 'creator';
+  if (!confirm(`${name}さんのハンコを1つ消します。${isCreator ? '' : '回覧済(承認)はそのまま残ります。'}よろしいですか?`)) return;
   if (!(await ensureSession())) return;
   showLoadingOverlay();
-  const { error } = await supabaseClient.rpc('admin_delete_mark', { p_step_id: sel.step.id, p_index: viewer.adminSel.index, p_mark: sel.mark });
+  const target = { p_index: viewer.adminSel.index, p_mark: sel.mark };
+  const { error } = isCreator
+    ? await supabaseClient.rpc('admin_delete_creator_mark', { p_id: viewer.id, ...target })
+    : await supabaseClient.rpc('admin_delete_mark', { p_step_id: sel.step.id, ...target });
   if (error) {
     hideLoadingOverlay();
     alert('エラー: ' + error.message);
@@ -1030,7 +1048,7 @@ async function buildStampedPdf(c, f) {
   }
   const pages = pdf.getPages();
   const images = new Map();
-  for (const s of c.steps.filter(s => s.status === 'done')) {
+  for (const s of sealSteps(c)) {
     const name = s.signer ? s.signer.name : '';
     for (const m of (s.marks || []).filter(m => m.f === f && m.p < pages.length)) {
       if (!images.has(name)) images.set(name, await pdf.embedPng(sealDataUrl(name)));

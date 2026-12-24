@@ -184,7 +184,7 @@ PDF(1〜3件、各10MBまで)を、指定した順番に回して、電子の名
 - **表**:`circulations`(件名・メモ・出した人・状態 circulating/completed/returned/cancelled・`files` jsonb・`result_notified_at`)、`circulation_steps`(順番・担当者・状態 waiting/current/done/returned/skipped・コメント・`marks`・`notified_at`)、`circulation_routes`(よく使うルートの保存)。PDFは、Supabase Storageのバケット`circulations`(非公開・PDFのみ・10MB)。
 - **操作はすべて関数(SECURITY DEFINER)経由**:`create_circulation`・`stamp_circulation(p_id, p_comment, p_marks)`・`return_circulation`・`skip_circulation_step`・`cancel_circulation`・`delete_circulation`・`admin_delete_mark`。画面からは表を読むだけ(RLS)。見られるのは、管理者・出した人・順番が回ってきた人(順番前の人は見られない)。
 - **押す**:書類を開いて、押したい場所をタップする(何個でも、押さなくてもよい。大きさは6〜40mm、ずらす・消すは確定前のみ)。位置は`circulation_steps.marks`にJSON `{f,p,x,y,d}`(ファイル番号・ページ番号・左上からの0〜1の位置・直径pt)で保存する。確定は100個まで。ハンコ0個でも回覧済にできる(見るだけの人のため。確認文で押し忘れを知らせる)。
-- **代理押印(管理者のみ)**:押し忘れは、本人が管理者に連絡し、管理者が書類の画面の「代理で押す人」で人を選んで押す(`admin_add_marks(p_step_id, p_marks)`)。押せるのは、回覧済の人の分だけで、回覧中と完了の回覧だけ。誰が・いつ・何個押したかを`circulation_steps.proxy_log`(jsonb)に残し、回覧の詳細に表示する(ハンコを消しても記録は残る)。通知メールは送らない。管理者自身の番の回覧では、先に自分の分を済ませると選べる。
+- **代理押印(管理者のみ)**:押し忘れは、本人が管理者に連絡し、管理者が書類の画面の「代理で押す人」で人を選んで押す(`admin_add_marks(p_step_id, p_marks)`)。押せるのは、出した人と回覧済の人の分だけで、回覧中と完了の回覧だけ。出した人はルートに入っていなくても押せるように、ハンコと記録を`circulations.creator_marks`・`creator_proxy_log`に持つ(`admin_add_creator_marks`・`admin_delete_creator_mark`。画面では`sealSteps`で、ルートの人と同じ形にして扱う)。誰が・いつ・何個押したかを`circulation_steps.proxy_log`(jsonb)に残し、回覧の詳細に表示する(ハンコを消しても記録は残る)。通知メールは送らない。管理者自身の番の回覧では、先に自分の分を済ませると選べる。
 - **PDF**:画面表示はpdf.js(jsdelivrから必要になった時に読み込む)、押印済みPDFはpdf-lib(ダウンロードの時に元PDFへ重ねて作る。元のPDFは変えない)。ページの回転・CropBoxに対応。パスワード保護のPDFは押印済みPDFを作れないので、回覧開始時に確認を出す。添付が2件以上のときは、タブで1件ずつ表示し、押印済みPDFもファイルごとにダウンロードする。
 - **添付のチェック**:PDFだけ。ファイルを選んだ時点・ドロップした時点・回覧開始時・Storage側の4か所で弾く。ドラッグ&ドロップ可(まとめて可)。
 - **ルート**:名前をタップした順に番号が付く(最大30人)。よく使うルートは保存できる。
@@ -281,7 +281,7 @@ PDF(1〜3件、各10MBまで)を、指定した順番に回して、電子の名
 - **2026-12-17**:**伊豆倉の従業員かどうかの印(`employees.is_izukura`)を追加**し、協力会社の人(黒井さん・id 37)を、回覧だけを使う人として登録した。従業員登録フォームに「伊豆倉の従業員」のチェックを追加。この日から、SQLとEdge Functionsを、Claude Codeから直接扱う運用にした(上の「開発ルール」参照)
 - **2026-12-18**:経理部の年末年始の休み(12/29・12/30・12/31・1/4)を`holidays`に追加した。土木部は`company_holidays`に登録済みだった
 - **2026-12-22**:1/5の一斉有給取得日で、スケジュールのカレンダーが縦に長くなったため、1日の予定は4段まで表示し、超えた分は「+○件」にまとめた。押すと、その日の予定を全部並べた小窓が開く(名前を押すと詳細、下の「予定を追加」から追加)。段数は`schedule.js`の`MAX_SLOTS`で変えられる。あわせて、段に詰める判定を「日が重ならなければ上の段」に直した(以前は空いている日でも下の段に回ることがあった)(`c5fb367`)
-- **2026-12-24**:①回覧で、管理者が回覧済の人のハンコを代理で押せるようにした(`circulation_steps.proxy_log`列と`admin_add_marks`関数を追加。上の「書類の回覧」の節を参照)。②ハンコ0個で回覧済にするときの確認文を「ハンコが押されていません。見るだけの場合はOK、押す場合はキャンセルしてください」に変更(`ebe8b00`)。③回覧の詳細の印で、4文字以上の名前(伊豆倉の3人・新妻さん)が丸からはみ出すのを、2行に分けて文字を小さくして修正(`circulation.js`の`stampNameHtml`)
+- **2026-12-24**:①回覧で、管理者が回覧済の人のハンコを代理で押せるようにした(`circulation_steps.proxy_log`列と`admin_add_marks`関数を追加。上の「書類の回覧」の節を参照)。②ハンコ0個で回覧済にするときの確認文を「ハンコが押されていません。見るだけの場合はOK、押す場合はキャンセルしてください」に変更(`ebe8b00`)。③回覧の詳細の印で、4文字以上の名前(伊豆倉の3人・新妻さん)が丸からはみ出すのを、2行に分けて文字を小さくして修正(`circulation.js`の`stampNameHtml`)。④代理で押す人に、回覧を出した人も選べるようにした(`circulations`に列を2つ、関数を2つ追加)
 
 - Supabase Publishable Key:各HTML内の`supabaseUrl`/`supabaseKey`に直書き(公開情報のため問題なし)
 - Resend APIキー:Supabase Edge Functions の Secrets(`RESEND_API_KEY`)
