@@ -100,7 +100,7 @@ function onSaveRouteToggle() {
 async function loadCirculations() {
   const { data, error } = await supabaseClient
     .from('circulations')
-    .select('*, creator:employees!circulations_created_by_fkey(name), circulation_steps(id, step_order, employee_id, status, comment, marks, acted_at, acted_by, signer:employees!circulation_steps_employee_id_fkey(name), actor:employees!circulation_steps_acted_by_fkey(name))')
+    .select('*, creator:employees!circulations_created_by_fkey(name), circulation_steps(id, step_order, employee_id, status, comment, marks, proxy_log, acted_at, acted_by, signer:employees!circulation_steps_employee_id_fkey(name), actor:employees!circulation_steps_acted_by_fkey(name))')
     .order('created_at', { ascending: false })
     .limit(200);
   if (error) {
@@ -352,7 +352,8 @@ function openDetail(id) {
   const rows = c.steps.map(s => {
     const skippedBy = s.status === 'skipped' && s.actor ? `<div class="circ-card-meta">${esc(s.actor.name)}が飛ばしました(${jstDateTime(s.acted_at)})</div>` : '';
     const when = (s.status === 'done' || s.status === 'returned') ? `<div class="circ-card-meta">${jstDateTime(s.acted_at)}</div>` : '';
-    return `<tr><td>${s.step_order}</td><td>${esc(s.signer ? s.signer.name : '')}</td><td>${stampHtml(s)}</td><td style="text-align:left">${esc(s.comment || '')}${when}${skippedBy}</td></tr>`;
+    const proxied = (s.proxy_log || []).map(l => `<div class="circ-card-meta">(ハンコ${Number(l.count)}個は${esc(l.by_name)}が${jstDateTime(l.at)}に代理で押印)</div>`).join('');
+    return `<tr><td>${s.step_order}</td><td>${esc(s.signer ? s.signer.name : '')}</td><td>${stampHtml(s)}</td><td style="text-align:left">${esc(s.comment || '')}${when}${skippedBy}${proxied}</td></tr>`;
   }).join('');
 
   let actions = '';
@@ -535,7 +536,7 @@ async function openViewer(id) {
   const c = circulations.find(x => x.id === id);
   if (!c) return;
   closeViewer();
-  const current = viewer = { id, canStamp: isMyTurn(c), zoom: 0, pages: [], selected: -1, adminSel: null, observer: null, file: 0, docs: [], scroll: [] };
+  const current = viewer = { id, canStamp: isMyTurn(c), zoom: 0, pages: [], selected: -1, adminSel: null, proxyStepId: null, proxyMarks: [], observer: null, file: 0, docs: [], scroll: [] };
   if (viewer.canStamp && !pendingMarks[id]) pendingMarks[id] = [];
   if (!seenFiles[id]) seenFiles[id] = new Set();
   seenFiles[id].add(0);
@@ -548,12 +549,12 @@ async function openViewer(id) {
   const pagesEl = document.getElementById('viewer-pages');
   document.getElementById('viewer-title').textContent = c.title;
   document.getElementById('viewer-zoom').textContent = '100%';
-  document.getElementById('viewer-tools').style.display = viewer.canStamp ? '' : 'none';
   document.getElementById('viewer-comment').value = '';
   document.getElementById('stamp-size').value = savedStampMm();
   document.getElementById('stamp-size-label').textContent = `${savedStampMm()}mm`;
   document.getElementById('viewer').style.display = 'flex';
   document.body.style.overflow = 'hidden';
+  fillProxySelect(c);
   updateViewerTools();
   updateAdminTools();
 
@@ -683,7 +684,19 @@ function zoomViewer(diff) {
   viewer.pages.forEach(info => { viewer.observer.unobserve(info.el); viewer.observer.observe(info.el); });
 }
 
-// ページ上のハンコを描き直す(確定した人の分と、自分の確定前の分)
+// 確定前のハンコ(自分の番なら自分の分、管理者が代理で押す人を選んでいればその人の分、どちらでもなければnull)
+function activeMarks() {
+  if (!viewer) return null;
+  if (viewer.canStamp) return pendingMarks[viewer.id];
+  return viewer.proxyStepId ? viewer.proxyMarks : null;
+}
+
+function proxyStep() {
+  const c = viewer && viewer.proxyStepId && circulations.find(x => x.id === viewer.id);
+  return (c && c.steps.find(s => s.id === viewer.proxyStepId)) || null;
+}
+
+// ページ上のハンコを描き直す(確定した人の分と、確定前の分)
 function drawMarks() {
   if (!viewer) return;
   const c = circulations.find(x => x.id === viewer.id);
@@ -716,11 +729,12 @@ function drawMarks() {
     });
   });
 
-  if (!viewer.canStamp) return;
-  pendingMarks[viewer.id].forEach((m, i) => {
+  const proxy = proxyStep();
+  const pendingName = proxy ? (proxy.signer ? proxy.signer.name : '') : employee.name;
+  (activeMarks() || []).forEach((m, i) => {
     const info = pageOf(m);
     if (!info) return;
-    const img = add(info, m, employee.name);
+    const img = add(info, m, pendingName);
     img.classList.add('mine');
     if (i === viewer.selected) img.classList.add('selected');
     img.addEventListener('pointerdown', e => dragMark(e, img, info, i));
@@ -735,8 +749,8 @@ function ratioIn(info, e) {
 const clamp01 = v => Math.round(Math.min(1, Math.max(0, v)) * 10000) / 10000;
 
 function placeMark(info, e) {
-  if (!viewer || !viewer.canStamp || e.target.classList.contains('mine') || e.target.classList.contains('admin')) return;
-  const marks = pendingMarks[viewer.id];
+  const marks = activeMarks();
+  if (!marks || e.target.classList.contains('mine') || e.target.classList.contains('admin')) return;
   if (marks.length >= MAX_MARKS) { alert(`ハンコは${MAX_MARKS}個までです`); return; }
   const at = ratioIn(info, e);
   const mm = Number(document.getElementById('stamp-size').value);
@@ -748,7 +762,7 @@ function placeMark(info, e) {
 
 function dragMark(e, img, info, index) {
   e.preventDefault();
-  const m = pendingMarks[viewer.id][index];
+  const m = activeMarks()[index];
   viewer.selected = index;
   document.querySelectorAll('.viewer-mark.selected').forEach(el => el.classList.remove('selected'));
   img.classList.add('selected');
@@ -781,8 +795,8 @@ function onStampSize() {
   const mm = Number(document.getElementById('stamp-size').value);
   document.getElementById('stamp-size-label').textContent = `${mm}mm`;
   localStorage.setItem('circStampMm', mm);
-  if (!viewer || !viewer.canStamp) return;
-  const m = pendingMarks[viewer.id][viewer.selected];
+  const marks = activeMarks();
+  const m = marks && marks[viewer.selected];
   if (m) {
     m.d = Math.round(mm * PT_PER_MM * 10) / 10;
     drawMarks();
@@ -790,18 +804,78 @@ function onStampSize() {
 }
 
 function deleteSelectedMark() {
-  if (!viewer || viewer.selected < 0) return;
-  pendingMarks[viewer.id].splice(viewer.selected, 1);
+  const marks = activeMarks();
+  if (!marks || viewer.selected < 0) return;
+  marks.splice(viewer.selected, 1);
   viewer.selected = -1;
   drawMarks();
   updateViewerTools();
 }
 
 function updateViewerTools() {
-  if (!viewer || !viewer.canStamp) return;
-  const count = pendingMarks[viewer.id].length;
+  const marks = activeMarks();
+  document.getElementById('viewer-tools').style.display = marks ? '' : 'none';
+  if (!marks) return;
+  const count = marks.length;
+  const proxy = proxyStep();
+  document.getElementById('viewer-comment').style.display = proxy ? 'none' : '';
   document.getElementById('stamp-delete').style.visibility = viewer.selected >= 0 ? 'visible' : 'hidden';
-  document.getElementById('viewer-confirm').textContent = `回覧済にする(ハンコ${count}個)`;
+  document.getElementById('viewer-confirm').textContent = proxy
+    ? `${sealName(proxy.signer ? proxy.signer.name : '')}さんのハンコを代理で押す(${count}個)`
+    : `回覧済にする(ハンコ${count}個)`;
+}
+
+/* ---- 管理者:回覧済の人のハンコを代理で押す ---- */
+
+// 選べるのは、回覧済の人だけ。管理者自身の番のとき、差し戻し・取り下げの回覧では出さない
+function fillProxySelect(c) {
+  const steps = employee.is_admin && !viewer.canStamp && ['circulating', 'completed'].includes(c.status)
+    ? c.steps.filter(s => s.status === 'done') : [];
+  document.getElementById('proxy-row').style.display = steps.length ? '' : 'none';
+  document.getElementById('proxy-step').innerHTML = '<option value="">選んでください</option>' + steps.map(s =>
+    `<option value="${s.id}">${esc(s.signer ? s.signer.name : '')}(今のハンコ${(s.marks || []).length}個)</option>`).join('');
+}
+
+function onProxyStep() {
+  if (!viewer) return;
+  viewer.proxyStepId = Number(document.getElementById('proxy-step').value) || null;
+  if (!viewer.proxyStepId) viewer.proxyMarks = [];
+  viewer.selected = -1;
+  drawMarks();
+  updateViewerTools();
+}
+
+async function confirmProxyStamp() {
+  const step = proxyStep();
+  if (!step) return;
+  const current = viewer;
+  const marks = viewer.proxyMarks;
+  if (!marks.length) { alert('ハンコを押す場所をタップしてください'); return; }
+  const c = circulations.find(x => x.id === viewer.id);
+  const note = c.status === 'completed' ? '\n\nこの回覧は完了しています。先にダウンロードした押印済みPDFには、このハンコは入りません。必要なら、出した人にダウンロードし直してもらってください。' : '';
+  if (!confirm(`${step.signer ? step.signer.name : ''}さんのハンコ${marks.length}個を、代理で押します。代理で押した記録が残ります。よろしいですか?${note}`)) return;
+  if (!(await ensureSession())) return;
+  showLoadingOverlay();
+  const { error } = await supabaseClient.rpc('admin_add_marks', { p_step_id: step.id, p_marks: marks });
+  if (error) {
+    // 置いたハンコは残しておく
+    hideLoadingOverlay();
+    alert('エラー: ' + error.message);
+    return;
+  }
+  await loadCirculations();
+  hideLoadingOverlay();
+  openDetail(c.id);
+  if (viewer === current) {
+    viewer.proxyStepId = null;
+    viewer.proxyMarks = [];
+    viewer.selected = -1;
+    fillProxySelect(circulations.find(x => x.id === viewer.id));
+    drawMarks();
+    updateViewerTools();
+    updateAdminTools();
+  }
+  alert('代理で押しました。');
 }
 
 /* ---- 管理者:確定済みのハンコを消す ---- */
@@ -826,7 +900,9 @@ function updateAdminTools() {
   const bar = document.getElementById('viewer-admin');
   const c = viewer && circulations.find(x => x.id === viewer.id);
   const hasMarks = !!c && c.steps.some(s => s.status === 'done' && (s.marks || []).length);
-  bar.style.display = employee.is_admin && hasMarks ? '' : 'none';
+  const canProxy = document.getElementById('proxy-row').style.display !== 'none';
+  bar.style.display = employee.is_admin && (hasMarks || canProxy) ? '' : 'none';
+  document.getElementById('admin-mark-row').style.display = hasMarks ? '' : 'none';
   const sel = adminSelectedMark();
   document.getElementById('admin-mark-delete').style.display = sel ? '' : 'none';
   document.getElementById('admin-mark-hint').textContent = sel
@@ -851,19 +927,26 @@ async function deleteAdminMark() {
   hideLoadingOverlay();
   if (viewer) {
     viewer.adminSel = null;
+    const c = circulations.find(x => x.id === viewer.id);
+    if (c) {
+      // 個数の表示を新しくする(代理で押す人の選択はそのまま)
+      fillProxySelect(c);
+      document.getElementById('proxy-step').value = viewer.proxyStepId || '';
+    }
     drawMarks();
     updateAdminTools();
   }
 }
 
 async function confirmStamp() {
+  if (viewer && viewer.proxyStepId) { confirmProxyStamp(); return; }
   if (!viewer || !viewer.canStamp) return;
   const id = viewer.id;
   const marks = pendingMarks[id];
   const comment = document.getElementById('viewer-comment').value;
   const message = marks.length
     ? `ハンコ${marks.length}個を確定して、回覧済にします。確定後は変更できません。よろしいですか?`
-    : 'ハンコを置かずに、回覧済にします。よろしいですか?';
+    : 'ハンコが押されていません。見るだけの場合はOK、押す場合はキャンセルしてください';
   const c = circulations.find(x => x.id === id);
   const unseen = c.files.map((f, i) => `${fileNo(i)}${f.name}`).filter((_, i) => !seenFiles[id].has(i));
   const warning = unseen.length ? `まだ開いていないファイルがあります。\n${unseen.join('\n')}\n\n` : '';

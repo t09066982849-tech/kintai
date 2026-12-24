@@ -120,7 +120,11 @@
     </div>
   </div>
   <div id="viewer-admin" class="viewer-tools" style="display:none">
-    <div class="viewer-row">
+    <div class="viewer-row" id="proxy-row">
+      <span style="white-space:nowrap">(管理者)代理で押す人</span>
+      <select id="proxy-step" onchange="onProxyStep()" style="flex:1; min-width:0; margin:4px 0;"></select>
+    </div>
+    <div class="viewer-row" id="admin-mark-row">
       <span id="admin-mark-hint" class="viewer-hint"></span>
       <button id="admin-mark-delete" style="background:#dc2626" onclick="deleteAdminMark()">選んだハンコを消す</button>
     </div>
