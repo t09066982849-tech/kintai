@@ -337,8 +337,17 @@ async function createCirculation() {
 
 /* ---- 詳細・押印 ---- */
 
+// 詳細の印に入れる名前。4文字以上は、丸からはみ出さないように2行に分ける(伊豆倉姓は姓と名で分ける)
+function stampNameHtml(fullName) {
+  const name = sealName(fullName);
+  const chars = Array.from(name.replace(/[\s　]/g, ''));
+  if (chars.length <= 3) return `<span>${esc(name)}</span>`;
+  const first = name.startsWith('伊豆倉') ? 3 : Math.ceil(chars.length / 2);
+  return `<span class="circ-stamp-long">${esc(chars.slice(0, first).join(''))}<br>${esc(chars.slice(first).join(''))}</span>`;
+}
+
 function stampHtml(step) {
-  if (step.status === 'done') return `<div class="circ-stamp"><span>${esc(sealName(step.signer ? step.signer.name : ''))}</span><small>${jstMonthDay(step.acted_at)}</small></div>`;
+  if (step.status === 'done') return `<div class="circ-stamp">${stampNameHtml(step.signer ? step.signer.name : '')}<small>${jstMonthDay(step.acted_at)}</small></div>`;
   return `<span class="circ-chip circ-chip-${step.status}">${stepStatusLabel[step.status]}</span>`;
 }
 

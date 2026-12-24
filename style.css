@@ -21,6 +21,7 @@ button.small { width: auto; padding: 4px 10px; font-size: 13px; }
 .circ-arrow { color: #9ca3af; font-size: 12px; }
 .circ-stamp { width: 52px; height: 52px; border: 2px solid #b3271f; color: #b3271f; border-radius: 50%; display: inline-flex; flex-direction: column; align-items: center; justify-content: center; font-size: 12px; font-weight: bold; line-height: 1.2; }
 .circ-stamp small { font-size: 9px; font-weight: normal; }
+.circ-stamp-long { font-size: 10px; line-height: 1.1; text-align: center; white-space: nowrap; }
 .circ-route-row { display: flex; align-items: center; gap: 6px; border: 1px solid #e5e7eb; border-radius: 6px; padding: 6px 8px; margin: 4px 0; }
 .circ-route-no { color: #6b7280; width: 20px; }
 .circ-route-name { flex: 1; }
