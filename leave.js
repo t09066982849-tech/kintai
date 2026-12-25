@@ -401,6 +401,7 @@ async function loadApprovalList() {
   if (error) { console.error(error); return; }
 
   const myApprovals = items.filter(i => isApproverForStage(i));
+  document.getElementById('approval-title').style.color = myApprovals.length ? '#dc2626' : '';
 
   const tbody = document.getElementById('approval-body');
   if (myApprovals.length === 0) {
